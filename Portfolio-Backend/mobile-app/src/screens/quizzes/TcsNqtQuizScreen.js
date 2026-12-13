@@ -3,6 +3,8 @@ import {
   ActivityIndicator,
   Alert,
   SafeAreaView,
+  Platform,
+  StatusBar,
   ScrollView,
   StyleSheet,
   Text,
@@ -1128,7 +1130,7 @@ export default function TcsNqtQuizScreen({ userId = 'admin', onExitToDashboard }
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: COLORS.background },
+  safeArea: { flex: 1, backgroundColor: COLORS.background, paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 24) : 0 },
   loadingWrap: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: COLORS.background },
   loadingText: { marginTop: 12, color: COLORS.muted, fontSize: 13 },
   topbar: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingTop: 8, paddingBottom: 13, borderBottomWidth: 1, borderBottomColor: '#1c2b3d' },

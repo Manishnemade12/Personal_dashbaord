@@ -104,6 +104,11 @@ export default function VaultFolderFilesView({
   const fileInputRef = useRef(null);
   const countdownRef = useRef(null);
   const thumbnailsRef = useRef({});
+  const pendingImagesRef = useRef({});
+  const activeRef = useRef(true);
+  const panStartRef = useRef({ x: 0, y: 0 });
+  const panPositionRef = useRef(panPosition);
+  panPositionRef.current = panPosition;
 
   // Synchronize ref for cleanup
   useEffect(() => {
@@ -111,7 +116,9 @@ export default function VaultFolderFilesView({
   }, [thumbnails]);
 
   useEffect(() => {
+    activeRef.current = true;
     return () => {
+      activeRef.current = false;
       Object.values(thumbnailsRef.current).forEach((url) => {
         if (typeof url === 'string' && url.startsWith('blob:')) {
           try {
@@ -168,77 +175,55 @@ export default function VaultFolderFilesView({
     onLock?.();
   };
 
-  /* ── Background Concurrent Decrypt Thumbnails for Images ── */
-  useEffect(() => {
-    if (!files || files.length === 0 || !unlockToken || !derivedKey) return;
-    if (Platform.OS !== 'web') return;
-
-    let cancelled = false;
-    const authToken = getAuthToken();
-    const baseUrl = getBaseUrl();
-    const folderId = folder.id || folder._id;
-
-    const decryptSingleImage = async (file) => {
-      const fid = file.id || file._id;
-      if (thumbnailsRef.current[fid]) return; // already decrypted
-
+  // Share in-flight work between the gallery and viewer. Decrypted URLs live
+  // only for the lifetime of this unlocked folder and are revoked on exit.
+  const loadImage = useCallback((file) => {
+    const fid = file.id || file._id;
+    if (thumbnailsRef.current[fid]) return Promise.resolve(thumbnailsRef.current[fid]);
+    if (pendingImagesRef.current[fid]) return pendingImagesRef.current[fid];
+    const task = (async () => {
+      setLoadingThumbs((prev) => ({ ...prev, [fid]: true }));
       try {
-        setLoadingThumbs((prev) => ({ ...prev, [fid]: true }));
-        const url = `${baseUrl}/folders/${folderId}/files/${fid}/raw`;
-        const resp = await fetch(url, {
-          headers: {
-            Authorization: `Bearer ${authToken}`,
-            'x-folder-token': unlockToken,
-          },
-        });
-
-        if (!resp.ok) {
-          setLoadingThumbs((prev) => ({ ...prev, [fid]: false }));
-          return;
-        }
-
-        const encBuffer = await resp.arrayBuffer();
-        if (cancelled) return;
-
-        const plainBuffer = await vaultCrypto.decryptBuffer(
-          encBuffer,
-          derivedKey,
-          file.iv,
-          file.authTag,
-        );
-
-        if (cancelled) return;
-
-        const blob = new Blob([plainBuffer], { type: file.mimeType || 'image/jpeg' });
-        const blobUrl = URL.createObjectURL(blob);
-
+        const url = `${getBaseUrl()}/folders/${folder.id || folder._id}/files/${fid}/raw`;
+        const resp = await fetch(url, { headers: {
+          Authorization: `Bearer ${getAuthToken()}`, 'x-folder-token': unlockToken,
+        } });
+        if (!resp.ok) throw new Error(`Image download failed (${resp.status})`);
+        const encrypted = await resp.arrayBuffer();
+        const plain = await vaultCrypto.decryptBuffer(encrypted, derivedKey, file.iv, file.authTag);
+        if (!activeRef.current) return null;
+        const blobUrl = URL.createObjectURL(new Blob([plain], { type: file.mimeType || 'image/jpeg' }));
+        thumbnailsRef.current[fid] = blobUrl;
         setThumbnails((prev) => ({ ...prev, [fid]: blobUrl }));
-      } catch (e) {
-        // Ignore single image failure
+        return blobUrl;
+      } catch (err) {
+        if (activeRef.current) setError(`Could not load ${file.originalName || 'image'}: ${err.message}`);
+        return null;
       } finally {
-        setLoadingThumbs((prev) => ({ ...prev, [fid]: false }));
+        delete pendingImagesRef.current[fid];
+        if (activeRef.current) setLoadingThumbs((prev) => ({ ...prev, [fid]: false }));
+      }
+    })();
+    pendingImagesRef.current[fid] = task;
+    return task;
+  }, [derivedKey, unlockToken, folder.id, folder._id]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !unlockToken || !derivedKey) return;
+    let cancelled = false;
+    const images = files.filter(isImageFile);
+    let next = 0;
+    // Workers pick up the next image as soon as one finishes; a large image
+    // no longer blocks every image in the next batch.
+    const worker = async () => {
+      while (!cancelled && next < images.length) {
+        const file = images[next++];
+        await loadImage(file);
       }
     };
-
-    const decryptAllThumbnails = async () => {
-      const imageFilesList = files.filter((f) => isImageFile(f) && !thumbnailsRef.current[f.id || f._id]);
-      if (imageFilesList.length === 0) return;
-
-      // Parallel batch execution with chunk size of 6 concurrent requests
-      const CHUNK_SIZE = 6;
-      for (let i = 0; i < imageFilesList.length; i += CHUNK_SIZE) {
-        if (cancelled) break;
-        const chunk = imageFilesList.slice(i, i + CHUNK_SIZE);
-        await Promise.allSettled(chunk.map((f) => decryptSingleImage(f)));
-      }
-    };
-
-    decryptAllThumbnails();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [files, unlockToken, derivedKey, folder.id, folder._id]);
+    for (let i = 0; i < Math.min(3, images.length); i++) worker();
+    return () => { cancelled = true; };
+  }, [files, unlockToken, derivedKey, loadImage]);
 
   /* ── Filter images for viewer ── */
   const imageFiles = useMemo(() => files.filter(isImageFile), [files]);
@@ -246,6 +231,7 @@ export default function VaultFolderFilesView({
   const openLightbox = (file) => {
     const idx = imageFiles.findIndex((f) => (f.id || f._id) === (file.id || file._id));
     if (idx !== -1) {
+      if (Platform.OS === 'web' && derivedKey) loadImage(file);
       setViewerIndex(idx);
       setZoomScale(1);
       setPanPosition({ x: 0, y: 0 });
@@ -294,6 +280,7 @@ export default function VaultFolderFilesView({
           initialScaleRef.current = zoomScale;
         } else {
           initialDistanceRef.current = null;
+          panStartRef.current = panPositionRef.current;
           // Double tap detection
           const now = Date.now();
           if (now - lastTapRef.current < 300) {
@@ -308,6 +295,12 @@ export default function VaultFolderFilesView({
       },
       onPanResponderMove: (evt, gestureState) => {
         const touches = evt.nativeEvent.touches;
+        if (touches && touches.length === 2 && !initialDistanceRef.current) {
+          const dx = touches[0].pageX - touches[1].pageX;
+          const dy = touches[0].pageY - touches[1].pageY;
+          initialDistanceRef.current = Math.sqrt(dx * dx + dy * dy);
+          initialScaleRef.current = zoomScale;
+        }
         if (touches && touches.length === 2 && initialDistanceRef.current) {
           // Pinch-to-zoom calculation
           const dx = touches[0].pageX - touches[1].pageX;
@@ -323,10 +316,10 @@ export default function VaultFolderFilesView({
           // 1 finger move
           if (zoomScale > 1.1) {
             // Pan around zoomed image with screen boundaries
-            setPanPosition((prev) => ({
-              x: prev.x + gestureState.vx * 16,
-              y: prev.y + gestureState.vy * 16,
-            }));
+            setPanPosition({
+              x: panStartRef.current.x + gestureState.dx,
+              y: panStartRef.current.y + gestureState.dy,
+            });
           }
         }
       },
@@ -461,6 +454,9 @@ export default function VaultFolderFilesView({
 
   const currentViewerImage = imageFiles[viewerIndex] || null;
   const currentViewerUrl = currentViewerImage ? thumbnails[currentViewerImage.id || currentViewerImage._id] : null;
+  useEffect(() => {
+    if (viewerOpen && currentViewerImage && Platform.OS === 'web' && derivedKey) loadImage(currentViewerImage);
+  }, [viewerOpen, currentViewerImage, derivedKey, loadImage]);
 
   return (
     <View style={tw`flex-1 bg-vault-bg`}>
@@ -819,6 +815,12 @@ export default function VaultFolderFilesView({
                 </TouchableOpacity>
               ) : null}
 
+              <TouchableOpacity accessibilityLabel="Zoom out" onPress={() => { setZoomScale((s) => Math.max(1, s - 0.5)); setPanPosition({ x: 0, y: 0 }); }} style={tw`p-2 rounded-lg bg-white/10`}>
+                <Ionicons name="remove" size={20} color="#ffffff" />
+              </TouchableOpacity>
+              <TouchableOpacity accessibilityLabel="Zoom in" onPress={() => setZoomScale((s) => Math.min(4, s + 0.5))} style={tw`p-2 rounded-lg bg-white/10`}>
+                <Ionicons name="add" size={20} color="#ffffff" />
+              </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => {
                   setViewerOpen(false);
@@ -867,7 +869,7 @@ export default function VaultFolderFilesView({
             ) : (
               <View style={tw`items-center justify-center p-8`}>
                 <ActivityIndicator size="large" color="#6366f1" />
-                <Text style={tw`text-gray-400 text-xs mt-3`}>Decrypting image...</Text>
+                <Text style={tw`text-gray-400 text-xs mt-3`}>{Platform.OS !== 'web' ? 'Image preview is not available on this device yet.' : error || 'Decrypting image...'}</Text>
               </View>
             )}
           </View>

@@ -474,15 +474,15 @@ export const StudyDao = {
     const params = [userId];
 
     if (subjectId) {
-      sql += ` AND (subject_id = ? OR subject_id IN (SELECT client_id FROM study_subjects WHERE server_id = ?))`;
-      params.push(subjectId, subjectId);
+      sql += ` AND (subject_id = ? OR subject_id IN (SELECT client_id FROM study_subjects WHERE server_id = ?) OR subject_id IN (SELECT server_id FROM study_subjects WHERE client_id = ?))`;
+      params.push(subjectId, subjectId, subjectId);
     } else if (fieldId) {
       if (fieldId === 'field_ssc') {
-        sql += ` AND subject_id IN (SELECT client_id FROM study_subjects WHERE is_deleted = 0 AND (field_id = ? OR field_id IS NULL OR field_id = ''))`;
-        params.push(fieldId);
+        sql += ` AND subject_id IN (SELECT client_id FROM study_subjects WHERE is_deleted = 0 AND (field_id = ? OR field_id IS NULL OR field_id = '') UNION SELECT server_id FROM study_subjects WHERE is_deleted = 0 AND (field_id = ? OR field_id IS NULL OR field_id = ''))`;
+        params.push(fieldId, fieldId);
       } else {
-        sql += ` AND subject_id IN (SELECT client_id FROM study_subjects WHERE is_deleted = 0 AND field_id = ?)`;
-        params.push(fieldId);
+        sql += ` AND subject_id IN (SELECT client_id FROM study_subjects WHERE is_deleted = 0 AND field_id = ? UNION SELECT server_id FROM study_subjects WHERE is_deleted = 0 AND field_id = ?)`;
+        params.push(fieldId, fieldId);
       }
     }
 
@@ -1319,6 +1319,7 @@ export const StudyDao = {
       [clientId, serverId]
     );
 
+    const fieldId = subjData.fieldId || subjData.field_id || 'field_ssc';
     const name = subjData.name || 'Untitled Subject';
     const description = subjData.description || '';
     const orderIndex = subjData.orderIndex ?? subjData.order_index ?? 0;
@@ -1331,6 +1332,7 @@ export const StudyDao = {
       await db.runAsync(
         `UPDATE study_subjects SET
           server_id = COALESCE(?, server_id),
+          field_id = ?,
           name = ?,
           description = ?,
           order_index = ?,
@@ -1339,15 +1341,15 @@ export const StudyDao = {
           deleted_at = ?,
           updated_at = ?
          WHERE client_id = ?`,
-        [serverId, name, description, orderIndex, isSyncPull ? 'SYNCED' : 'PENDING', isDeleted, deletedAt, updatedAt, existing.client_id]
+        [serverId, fieldId, name, description, orderIndex, isSyncPull ? 'SYNCED' : 'PENDING', isDeleted, deletedAt, updatedAt, existing.client_id]
       );
     } else {
       await db.runAsync(
         `INSERT INTO study_subjects (
-          client_id, server_id, user_id, name, description, order_index,
+          client_id, server_id, user_id, field_id, name, description, order_index,
           sync_status, is_deleted, deleted_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [clientId, serverId, subjData.userId || 'admin', name, description, orderIndex, isSyncPull ? 'SYNCED' : 'PENDING', isDeleted, deletedAt, createdAt, updatedAt]
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [clientId, serverId, subjData.userId || 'admin', fieldId, name, description, orderIndex, isSyncPull ? 'SYNCED' : 'PENDING', isDeleted, deletedAt, createdAt, updatedAt]
       );
     }
   },

@@ -72,8 +72,15 @@ export default function StudyWorkspaceScreen({
         StudyDao.getSubjects('admin', currentFieldId),
         StudyDao.getChunks(null, 'admin', currentFieldId),
       ]);
+      const subjectIds = new Map((subs || []).flatMap((subject) =>
+        [subject.id, subject.clientId, subject.serverId].filter(Boolean).map((id) => [id, subject.id])));
+      const chunkIds = new Map((chs || []).flatMap((chunk) =>
+        [chunk.id, chunk.clientId, chunk.serverId].filter(Boolean).map((id) => [id, chunk.id])));
       setSubjects(subs || []);
-      setChunks(chs || []);
+      setChunks((chs || []).map((chunk) => ({ ...chunk,
+        subjectId: subjectIds.get(chunk.subjectId) || chunk.subjectId,
+        parentChunkId: chunkIds.get(chunk.parentChunkId) || chunk.parentChunkId,
+      })));
     } catch (err) {
       console.warn('[StudyWorkspace] refreshData error:', err);
     }
