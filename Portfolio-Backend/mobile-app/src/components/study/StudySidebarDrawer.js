@@ -211,6 +211,12 @@ export default function StudySidebarDrawer({
             </Text>
           </TouchableOpacity>
 
+          <TouchableOpacity style={[styles.quickNavItem, activeView === 'manage_chapters' && styles.quickNavItemActive]}
+            onPress={() => onNavigateView('manage_chapters')} accessibilityLabel="Manage chapters">
+            <Ionicons name="folder-open-outline" size={16} color="#94a3b8" />
+            <Text style={styles.quickNavText}>Manage Chapters</Text>
+          </TouchableOpacity>
+
           <TouchableOpacity
             style={[
               styles.quickNavItem,

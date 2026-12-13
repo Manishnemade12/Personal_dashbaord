@@ -47,6 +47,8 @@ export const SyncOutboxDao = {
         [mutationId, entityName, action, clientId, JSON.stringify(payload || {}), now, now]
       );
 
+      // Debounced sync also handles changes made while the device is online.
+      import('../../services/syncEngine').then(({ syncEngine }) => syncEngine.scheduleSync()).catch(() => {});
       return mutationId;
     } catch (err) {
       console.warn('[SyncOutboxDao.enqueueMutation Exception]', err.message);
@@ -72,6 +74,7 @@ export const SyncOutboxDao = {
       entity: r.entity_name,
       action: r.action,
       clientId: r.client_id,
+      serverId: JSON.parse(r.payload || '{}').serverId || undefined,
       payload: JSON.parse(r.payload || '{}'),
       retryCount: r.retry_count,
       createdAt: r.created_at,

@@ -213,6 +213,9 @@ class SyncEngine {
           }
 
           // Study Flow (Offline Sync)
+          if (Array.isArray(changes.studyFields)) {
+            for (const field of changes.studyFields) await StudyDao.saveField(field);
+          }
           if (Array.isArray(changes.studySubjects)) {
             for (const s of changes.studySubjects) {
               await StudyDao.saveSubject(s, true);
@@ -222,6 +225,9 @@ class SyncEngine {
             for (const c of changes.studyChunks) {
               await StudyDao.saveChunk(c, true);
             }
+          }
+          if (Array.isArray(changes.studyQuizQuestions)) {
+            for (const question of changes.studyQuizQuestions) await StudyDao.saveQuizQuestion(question);
           }
           if (Array.isArray(changes.studyWeakQuestions)) {
             for (const w of changes.studyWeakQuestions) {

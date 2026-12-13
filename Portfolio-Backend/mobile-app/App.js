@@ -1,3 +1,4 @@
+import { registerOfflineShell } from './src/services/registerOfflineShell';
 import React, { useState, useEffect } from 'react';
 import {
   StyleSheet,
@@ -158,6 +159,7 @@ export default function App() {
 
   // Restore authenticated session from AsyncStorage on app open
   useEffect(() => {
+    registerOfflineShell();
     const restoreSession = async () => {
       try {
         // Initialize SQLite DB and reconcile local alarms on startup
