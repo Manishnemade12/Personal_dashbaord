@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -35,15 +35,19 @@ export default function PortfolioInsightsScreen({ onNavigate }) {
   const [selectedAssetClass, setSelectedAssetClass] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
 
+  const insightsVersion = useRef(0);
+  const historyVersion = useRef(0);
+
   // Fetch Insights & Stock Performance
   const fetchInsights = async () => {
+    const version = ++insightsVersion.current;
     try {
       const res = await api.getInvestmentInsights({
         sortBy,
         assetClass: selectedAssetClass,
         search: searchQuery,
       });
-      setInsightsData(res);
+      if (version === insightsVersion.current) setInsightsData(res);
     } catch (err) {
       console.warn('[PortfolioInsights] API unavailable; using local portfolio data:', err.message);
       try {
@@ -51,6 +55,30 @@ export default function PortfolioInsightsScreen({ onNavigate }) {
           InvestmentDao.getHoldings(),
           InvestmentDao.computeSummary(),
         ]);
+        if (version !== insightsVersion.current) return;
+        const query = searchQuery.trim().toLowerCase();
+        const stocks = holdings.filter((h) =>
+          (selectedAssetClass === 'All' || h.assetClass === selectedAssetClass) &&
+          `${h.name || ''} ${h.symbol || ''}`.toLowerCase().includes(query)
+        ).map((h) => {
+          const currentPrice = h.lastKnownPrice ?? h.avgBuyPrice;
+          const currentValue = h.quantity * currentPrice;
+          const investedValue = h.quantity * h.avgBuyPrice;
+          const overallPnl = currentValue - investedValue;
+          return {
+            id: h._id, instrumentName: h.name, symbolOrCode: h.symbol, assetClass: h.assetClass,
+            quantity: h.quantity, averageBuyPrice: h.avgBuyPrice, currentPrice, currentValue, investedValue,
+            overallPnl, overallPnlPercent: investedValue ? Number((overallPnl * 100 / investedValue).toFixed(2)) : 0,
+          };
+        });
+        const compare = {
+          overall_highest_return: (a, b) => b.overallPnl - a.overallPnl,
+          overall_highest_loss: (a, b) => a.overallPnl - b.overallPnl,
+          overall_percent_highest: (a, b) => b.overallPnlPercent - a.overallPnlPercent,
+          value_desc: (a, b) => b.currentValue - a.currentValue,
+          name_asc: (a, b) => a.instrumentName.localeCompare(b.instrumentName),
+        }[sortBy];
+        if (compare) stocks.sort(compare);
         setInsightsData({
           summary: {
             totalNetWorth: localSummary.currentValuation,
@@ -64,15 +92,7 @@ export default function PortfolioInsightsScreen({ onNavigate }) {
             cashBalance: 0,
           },
           highlights: {},
-          stocks: holdings.map((holding) => ({
-            id: holding._id,
-            instrumentName: holding.name,
-            symbolOrCode: holding.symbol,
-            assetClass: holding.assetClass,
-            quantity: holding.quantity,
-            currentValue: Number(holding.quantity || 0) * Number(holding.lastKnownPrice || holding.avgBuyPrice || 0),
-            investedValue: Number(holding.quantity || 0) * Number(holding.avgBuyPrice || 0),
-          })),
+          stocks,
         });
       } catch (localErr) {
         console.error('[PortfolioInsights] Failed to load local portfolio data:', localErr);
@@ -82,9 +102,11 @@ export default function PortfolioInsightsScreen({ onNavigate }) {
 
   // Fetch Net Worth History
   const fetchNetWorthHistory = async (range = selectedRange) => {
+    const version = ++historyVersion.current;
     try {
       setHistoryLoading(true);
       const res = await api.getNetWorthHistory(range);
+      if (version !== historyVersion.current) return;
       setHistoryData(res);
       // Default selected point to latest snapshot
       if (res?.snapshots?.length > 0) {
@@ -95,7 +117,7 @@ export default function PortfolioInsightsScreen({ onNavigate }) {
     } catch (err) {
       console.warn('[PortfolioInsights] Failed to fetch net worth history:', err.message);
     } finally {
-      setHistoryLoading(false);
+      if (version === historyVersion.current) setHistoryLoading(false);
     }
   };
 
@@ -120,6 +142,8 @@ export default function PortfolioInsightsScreen({ onNavigate }) {
   // Handle Range Switch
   const handleRangeChange = (range) => {
     setSelectedRange(range);
+    setHistoryData(null);
+    setSelectedPointIndex(null);
     fetchNetWorthHistory(range);
   };
 
@@ -842,8 +866,7 @@ export default function PortfolioInsightsScreen({ onNavigate }) {
                             { color: isTodayProfit ? '#059669' : '#dc2626' },
                           ]}
                         >
-                          {isTodayProfit ? '▲ +' : '▼ '}
-                          {formatINR(stock.todayPnl, 2)}
+                          {stock.todayPnl == null ? '—' : (isTodayProfit ? '▲ +' : '▼ ') + formatINR(stock.todayPnl, 2)}
                         </Text>
                         <Text
                           style={[
@@ -851,8 +874,7 @@ export default function PortfolioInsightsScreen({ onNavigate }) {
                             { color: isTodayProfit ? '#059669' : '#dc2626' },
                           ]}
                         >
-                          {isTodayProfit ? '+' : ''}
-                          {stock.todayPnlPercent}% Today
+                          {stock.todayPnlPercent == null ? 'Daily quote unavailable' : (isTodayProfit ? '+' : '') + stock.todayPnlPercent + '% Today'}
                         </Text>
                       </View>
 

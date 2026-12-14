@@ -103,6 +103,17 @@ router.post('/push', async (req, res) => {
         }
       }
 
+      if (m.entity === 'finance_budget' && ['CREATE', 'UPDATE'].includes(m.action)) {
+        const { month, monthlyIncome, spendingLimit, investmentTarget } = m.payload;
+        const doc = await Model.findOneAndUpdate(
+          { userId, month },
+          { $set: { monthlyIncome, spendingLimit, investmentTarget, clientId: m.clientId, lastMutationId: m.mutationId } },
+          { new: true, upsert: true, runValidators: true }
+        );
+        results.push({ mutationId: m.mutationId, clientId: m.clientId, serverId: String(doc._id), status: 'applied', serverUpdatedAt: doc.serverUpdatedAt });
+        continue;
+      }
+
       if (m.action === 'CREATE') {
         // Idempotency check: see if a document with this clientId already exists
         let doc = await Model.findOne({ clientId: m.clientId });

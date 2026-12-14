@@ -6,10 +6,10 @@ const Project = require('../../models/portfolio/Project');
 router.get('/', async (req, res) => {
   try {
     if (req.query.id) {
-      const project = await Project.findById(req.query.id);
+      const project = await Project.findOne({ _id: req.query.id, isDeleted: { $ne: true } });
       return res.json(project);
     }
-    const projects = await Project.find().sort({ createdAt: -1 });
+    const projects = await Project.find({ isDeleted: { $ne: true } }).sort({ createdAt: -1 });
     res.json(projects);
   } catch (error) {
     res.status(500).json({ error: error.message });

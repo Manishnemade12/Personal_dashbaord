@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -68,63 +68,63 @@ export default function FinanceScreen({ onNavigate }) {
   const monthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
   const monthName = currentDate.toLocaleString('default', { month: 'long', year: 'numeric' });
 
-  useEffect(() => {
-    loadData();
+  const loadVersion = useRef(0);
+  const loadData = useCallback(async () => {
+    const version = ++loadVersion.current;
+    setLoading(true);
+    const showLocal = async (remote) => {
+      const [rows, budget, localSummary] = await Promise.all([
+        FinanceDao.getTransactions({ month: monthStr }),
+        FinanceDao.getBudget(monthStr),
+        FinanceDao.getMonthlySummary(monthStr),
+      ]);
+      if (version !== loadVersion.current) return;
+      const monthlyIncome = localSummary.totalIncome || budget?.monthlyIncome || 0;
+      const totalSpent = localSummary.totalExpense;
+      const spendingLimit = budget?.spendingLimit || 0;
+      const investmentTarget = budget?.investmentTarget || 0;
+      const monthlyInvested = remote?.monthlyInvested ?? localSummary.monthlyInvested;
+      const totalOutflow = totalSpent + monthlyInvested;
+      setSummary({
+        ...remote, monthlyIncome, totalSpent, spendingLimit, investmentTarget, monthlyInvested,
+        totalOutflow, netSavings: monthlyIncome - totalOutflow,
+        remainingBudget: Math.max(0, spendingLimit - totalSpent),
+        budgetSpentPercent: spendingLimit ? Math.min(100, Math.round(totalSpent * 100 / spendingLimit)) : 0,
+        investmentTargetProgress: investmentTarget ? Math.min(100, Math.round(monthlyInvested * 100 / investmentTarget)) : 0,
+        remainingInvestmentTarget: Math.max(0, investmentTarget - monthlyInvested),
+        categoryBreakdown: localSummary.categoryExpenses, dailySpending: localSummary.dailySpending,
+        transactionCount: rows.filter((tx) => tx.type === 'expense').length,
+      });
+      setTransactions(rows);
+      setBudgetIncome(String(budget?.monthlyIncome || ''));
+      setBudgetLimit(String(spendingLimit || ''));
+      setBudgetInvestmentTarget(String(investmentTarget || ''));
+      setLoading(false);
+    };
+    try {
+      await showLocal();
+      const [summary, rows, budget] = await Promise.all([
+        api.getFinanceSummary(monthStr), api.getFinanceTransactions({ month: monthStr }), api.getFinanceBudget(monthStr),
+      ]);
+      if (version !== loadVersion.current) return;
+      for (const row of rows) await FinanceDao.insertTransaction(row, true);
+      if (budget?._id) await FinanceDao.saveBudget(budget, true);
+      await showLocal(summary);
+    } catch (err) {
+      console.warn('[Finance] Could not refresh monthly data:', err.message);
+    } finally {
+      if (version === loadVersion.current) setLoading(false);
+    }
   }, [monthStr]);
 
-  const loadData = async () => {
-    setLoading(true);
-    try {
-      // 1. Instantly read transactions and calculate financial summaries locally in SQLite
-      const [localSummary, localTxs] = await Promise.all([
-        FinanceDao.getMonthlySummary(monthStr),
-        FinanceDao.getTransactions({ month: monthStr }),
-      ]);
-
-      if (localTxs && localTxs.length > 0) {
-        setTransactions(localTxs);
-        setSummary((prev) => ({
-          ...prev,
-          totalIncome: localSummary.totalIncome,
-          totalExpense: localSummary.totalExpense,
-          netBalance: localSummary.netBalance,
-          categoryExpenses: localSummary.categoryExpenses,
-        }));
-      }
-
-      // 2. Fetch fresh updates from server in background if available
-      try {
-        const [sumRes, txsRes] = await Promise.all([
-          api.getFinanceSummary(monthStr),
-          api.getFinanceTransactions({ month: monthStr }),
-        ]);
-
-        if (Array.isArray(txsRes)) {
-          for (const tx of txsRes) {
-            await FinanceDao.insertTransaction(tx, true);
-          }
-          const updatedTxs = await FinanceDao.getTransactions({ month: monthStr });
-          setTransactions(updatedTxs);
-        }
-
-        if (sumRes) {
-          setSummary(sumRes);
-          setBudgetIncome(String(sumRes.monthlyIncome || ''));
-          setBudgetLimit(String(sumRes.spendingLimit || ''));
-          setBudgetInvestmentTarget(String(sumRes.investmentTarget || ''));
-        }
-      } catch (netErr) {
-        console.log('[Finance Offline] Operating on local SQLite database');
-      }
-    } catch (err) {
-      console.log('Error loading finance data:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  useEffect(() => {
+    loadData();
+    return () => { loadVersion.current += 1; };
+  }, [loadData]);
 
   const changeMonth = (delta) => {
     const next = new Date(currentDate);
+    next.setDate(1);
     next.setMonth(next.getMonth() + delta);
     setCurrentDate(next);
   };
@@ -260,13 +260,9 @@ export default function FinanceScreen({ onNavigate }) {
       if (editingTx?.client_id || editingTx?._id) {
         const targetId = editingTx.client_id || editingTx._id;
         await FinanceDao.updateTransaction(targetId, payload);
-        if (editingTx._id && editingTx._id.startsWith('6')) {
-          api.updateFinanceTransaction(editingTx._id, payload).catch(() => {});
-        }
         Alert.alert('Updated', 'Transaction updated locally & queued for sync');
       } else {
         await FinanceDao.insertTransaction(payload);
-        api.createFinanceTransaction(payload).catch(() => {});
         Alert.alert('Added', 'Transaction saved locally & queued for sync');
       }
 
@@ -288,7 +284,6 @@ export default function FinanceScreen({ onNavigate }) {
         onPress: async () => {
           try {
             await FinanceDao.deleteTransaction(id);
-            api.deleteFinanceTransaction(id).catch(() => {});
             loadData();
           } catch (e) {
             Alert.alert('Error', 'Failed to delete transaction');
@@ -310,7 +305,6 @@ export default function FinanceScreen({ onNavigate }) {
       };
 
       await FinanceDao.saveBudget(budgetPayload);
-      api.saveFinanceBudget(budgetPayload).catch(() => {});
 
       Alert.alert('Success', 'Monthly budget targets updated');
       setBudgetModalVisible(false);
@@ -359,11 +353,7 @@ export default function FinanceScreen({ onNavigate }) {
           onPress: async () => {
             setIsDeletingBulk(true);
             try {
-              if (selectedTxIds.length === transactions.length) {
-                await api.clearAllFinance();
-              } else {
-                await Promise.all(selectedTxIds.map((id) => api.deleteFinanceTransaction(id)));
-              }
+              for (const id of selectedTxIds) await FinanceDao.deleteTransaction(id);
               Alert.alert('Removed', `${selectedTxIds.length} transaction(s) removed successfully.`);
               setBulkRemoveModalVisible(false);
               setSelectedTxIds([]);

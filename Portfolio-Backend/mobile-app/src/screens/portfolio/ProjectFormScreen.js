@@ -12,7 +12,6 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { colors, spacing, radii, typography, layout } from '../../styles/theme';
-import { api } from '../../api/client';
 import { PortfolioDao } from '../../db/dao/PortfolioDao';
 import { Ionicons } from '@expo/vector-icons';
 import { ScreenHeader, ImageUploader } from '../../components/common';
@@ -71,27 +70,11 @@ export default function ProjectFormScreen({ project, onBack, onSuccess }) {
         status: isPublish ? 'publish' : 'draft',
       };
 
-      const projectDataToSave = {
-        title: payload.title,
-        description: payload.description,
-        techStack: payload.tags,
-        liveUrl: payload.livepreview,
-        image: payload.images && payload.images.length > 0 ? payload.images[0] : '',
-        status: payload.status,
-        client_id: project?.client_id || (project?._id && !project._id.startsWith('6') ? project._id : undefined),
-        server_id: project?.server_id || (project?._id && project._id.startsWith('6') ? project._id : undefined),
-      };
-
-      // 1. Save locally in SQLite
-      await PortfolioDao.saveProject(projectDataToSave);
-
-      // 2. Background remote save if online
-      if (isEditing && project?._id && project._id.startsWith('6')) {
-        payload._id = project._id;
-        api.updateProject(payload).catch(() => {});
-      } else {
-        api.createProject(payload).catch(() => {});
-      }
+      await PortfolioDao.saveProject({
+        ...payload,
+        client_id: project?.client_id,
+        server_id: project?.server_id || (project?.client_id ? null : project?._id),
+      });
 
       Alert.alert('Success', 'Project saved locally & queued for sync!');
       if (onSuccess) onSuccess();

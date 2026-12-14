@@ -36,6 +36,9 @@ export const FinanceDao = {
       type: r.type,
       amount: r.amount,
       category: r.category,
+      notes: r.description,
+      subItems: JSON.parse(r.sub_items || '[]'),
+      paymentMode: r.payment_method,
       description: r.description,
       date: r.date,
       month: r.month,
@@ -58,17 +61,19 @@ export const FinanceDao = {
        WHERE client_id = ? OR (server_id IS NOT NULL AND server_id = ?)`,
       [clientId, serverId]
     );
+    if (isSyncPull && existing && await SyncOutboxDao.hasPending('finance_transaction', existing.client_id)) return existing.client_id;
     const values = [
       serverId,
       txData.type || 'expense',
       Number(txData.amount || 0),
       txData.category || 'General',
-      txData.description || '',
+      txData.notes ?? txData.description ?? '',
       dateStr,
       month,
-      txData.paymentMethod || txData.payment_method || 'UPI',
+      txData.paymentMode || txData.paymentMethod || txData.payment_method || 'UPI',
+      JSON.stringify(txData.subItems || []),
       isSyncPull ? 'SYNCED' : 'PENDING_CREATE',
-      now,
+      txData.isDeleted ? 1 : 0,
     ];
 
     if (existing) {
@@ -76,17 +81,17 @@ export const FinanceDao = {
         `UPDATE finance_transactions SET
           server_id = COALESCE(?, server_id), type = ?, amount = ?, category = ?,
           description = ?, date = ?, month = ?, payment_method = ?,
-          sync_status = ?, is_deleted = 0, updated_at = ?
+          sub_items = ?, sync_status = ?, is_deleted = ?, updated_at = ?
          WHERE client_id = ?`,
-        [...values, existing.client_id]
+        [...values, now, existing.client_id]
       );
     } else {
       await db.runAsync(
         `INSERT INTO finance_transactions (
           client_id, server_id, type, amount, category, description,
-          date, month, payment_method, sync_status, is_deleted, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-        [clientId, ...values, now]
+          date, month, payment_method, sub_items, sync_status, is_deleted, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [clientId, ...values, now, now]
       );
     }
 
@@ -118,17 +123,19 @@ export const FinanceDao = {
         date = COALESCE(?, date),
         month = COALESCE(?, month),
         payment_method = COALESCE(?, payment_method),
+        sub_items = COALESCE(?, sub_items),
         sync_status = ?,
         updated_at = ?
        WHERE client_id = ?`,
       [
-        txData.type,
+        txData.type ?? null,
         txData.amount !== undefined ? Number(txData.amount) : null,
-        txData.category,
-        txData.description,
-        dateStr,
-        month,
-        txData.paymentMethod,
+        txData.category ?? null,
+        txData.notes ?? txData.description ?? null,
+        dateStr ?? null,
+        month ?? null,
+        txData.paymentMode ?? txData.paymentMethod ?? null,
+        txData.subItems ? JSON.stringify(txData.subItems) : null,
         isSyncPull ? 'SYNCED' : 'PENDING_UPDATE',
         now,
         existing.client_id,
@@ -181,7 +188,7 @@ export const FinanceDao = {
     );
 
     const categoryRows = await db.getAllAsync(
-      `SELECT category, SUM(amount) as total_amount 
+      `SELECT category, COUNT(*) as count, SUM(amount) as total_amount
        FROM finance_transactions 
        WHERE month = ? AND type = 'expense' AND is_deleted = 0
        GROUP BY category ORDER BY total_amount DESC`,
@@ -191,14 +198,27 @@ export const FinanceDao = {
     const totalIncome = totalsRow?.total_income || 0;
     const totalExpense = totalsRow?.total_expense || 0;
 
+    const invested = await db.getFirstAsync(
+      `SELECT SUM(quantity * price) AS total FROM investment_transactions
+       WHERE type = 'BUY' AND is_deleted = 0 AND substr(date, 1, 7) = ?`, [currentMonth]
+    );
+    const daily = await db.getAllAsync(
+      `SELECT substr(date, 9, 2) AS day, SUM(amount) AS total FROM finance_transactions
+       WHERE month = ? AND type = 'expense' AND is_deleted = 0 GROUP BY day`, [currentMonth]
+    );
+    const days = new Map(daily.map((row) => [Number(row.day), row.total]));
+    const [year, month] = currentMonth.split('-').map(Number);
     return {
       month: currentMonth,
       totalIncome,
       totalExpense,
       netBalance: totalIncome - totalExpense,
+      monthlyInvested: invested?.total || 0,
+      dailySpending: Array.from({ length: new Date(year, month, 0).getDate() }, (_, i) => ({ day: i + 1, amount: days.get(i + 1) || 0 })),
       categoryExpenses: categoryRows.map((c) => ({
         category: c.category,
-        amount: c.total_amount,
+        amount: c.total_amount, count: c.count,
+        percent: totalExpense ? Math.round(1000 * c.total_amount / totalExpense) / 10 : 0,
       })),
     };
   },
@@ -220,6 +240,7 @@ export const FinanceDao = {
       server_id: row.server_id,
       month: row.month,
       totalBudget: row.total_budget,
+      spendingLimit: row.total_budget, monthlyIncome: row.monthly_income, investmentTarget: row.investment_target,
       categoryBudgets: row.category_budgets ? JSON.parse(row.category_budgets) : {},
       syncStatus: row.sync_status,
     };
@@ -241,13 +262,15 @@ export const FinanceDao = {
       [month]
     );
 
+    if (isSyncPull && existing && await SyncOutboxDao.hasPending('finance_budget', existing.client_id)) return existing.client_id;
     if (existing) {
       await db.runAsync(
         `UPDATE finance_budgets SET 
-          total_budget = ?, category_budgets = ?, sync_status = ?, updated_at = ?
+          server_id = COALESCE(?, server_id), monthly_income = ?, investment_target = ?, total_budget = ?, category_budgets = ?, sync_status = ?, updated_at = ?
          WHERE client_id = ?`,
         [
-          Number(budgetData.totalBudget || 0),
+          serverId, Number(budgetData.monthlyIncome || 0), Number(budgetData.investmentTarget || 0),
+          Number(budgetData.spendingLimit ?? budgetData.totalBudget ?? 0),
           catJson,
           isSyncPull ? 'SYNCED' : 'PENDING_UPDATE',
           now,
@@ -264,13 +287,14 @@ export const FinanceDao = {
     } else {
       await db.runAsync(
         `INSERT INTO finance_budgets (
-          client_id, server_id, month, total_budget, category_budgets, sync_status, is_deleted, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+          client_id, server_id, month, monthly_income, investment_target, total_budget, category_budgets, sync_status, is_deleted, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         [
           clientId,
           serverId,
           month,
-          Number(budgetData.totalBudget || 0),
+          Number(budgetData.monthlyIncome || 0), Number(budgetData.investmentTarget || 0),
+          Number(budgetData.spendingLimit ?? budgetData.totalBudget ?? 0),
           catJson,
           isSyncPull ? 'SYNCED' : 'PENDING_CREATE',
           now,

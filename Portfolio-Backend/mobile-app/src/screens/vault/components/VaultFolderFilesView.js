@@ -113,19 +113,18 @@ export default function VaultFolderFilesView({
   const thumbnailsRef = useRef({});
   const pendingImagesRef = useRef({});
   const activeRef = useRef(true);
+  const downloads = useRef(null);
   const panStartRef = useRef({ x: 0, y: 0 });
   const panPositionRef = useRef(panPosition);
   panPositionRef.current = panPosition;
 
-  // Synchronize ref for cleanup
-  useEffect(() => {
-    thumbnailsRef.current = thumbnails;
-  }, [thumbnails]);
-
   useEffect(() => {
     activeRef.current = true;
+    const controller = new AbortController();
+    downloads.current = controller;
     return () => {
       activeRef.current = false;
+      controller.abort();
       Object.values(thumbnailsRef.current).forEach((url) => {
         if (typeof url === 'string' && url.startsWith('blob:')) {
           try {
@@ -175,11 +174,9 @@ export default function VaultFolderFilesView({
   }, [expiresIn]);
 
   const handleLock = async () => {
-    try {
-      await vaultApi.lockFolder(folder.id || folder._id, unlockToken);
-    } catch (_) {}
     clearInterval(countdownRef.current);
     onLock?.();
+    await vaultApi.lockFolder(folder.id || folder._id, unlockToken).catch(() => {});
   };
 
   // Share in-flight work between the gallery and viewer. Decrypted URLs live
@@ -192,11 +189,12 @@ export default function VaultFolderFilesView({
       setLoadingThumbs((prev) => ({ ...prev, [fid]: true }));
       try {
         const url = `${getBaseUrl()}/folders/${folder.id || folder._id}/files/${fid}/raw`;
-        const resp = await fetch(url, { headers: {
+        const resp = await fetch(url, { signal: downloads.current?.signal, headers: {
           Authorization: `Bearer ${getAuthToken()}`, 'x-folder-token': unlockToken,
         } });
         if (!resp.ok) throw new Error(`Image download failed (${resp.status})`);
         const encrypted = await resp.arrayBuffer();
+        if (!activeRef.current) return null;
         const plain = await vaultCrypto.decryptBuffer(encrypted, derivedKey, file.iv, file.authTag);
         if (!activeRef.current) return null;
         const extension = (file.originalName || '').split('.').pop()?.toLowerCase();

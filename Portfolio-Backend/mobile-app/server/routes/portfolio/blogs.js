@@ -6,10 +6,10 @@ const Blog = require('../../models/portfolio/Blog');
 router.get('/', async (req, res) => {
   try {
     if (req.query.id) {
-      const blog = await Blog.findById(req.query.id);
+      const blog = await Blog.findOne({ _id: req.query.id, isDeleted: { $ne: true } });
       return res.json(blog);
     }
-    const blogs = await Blog.find().sort({ createdAt: -1 });
+    const blogs = await Blog.find({ isDeleted: { $ne: true } }).sort({ createdAt: -1 });
     res.json(blogs);
   } catch (error) {
     res.status(500).json({ error: error.message });

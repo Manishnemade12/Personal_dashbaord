@@ -107,7 +107,14 @@ const VaultFoldersView = ({ onFolderUnlocked, onOpenTrash, onOpenPasswordVault, 
     try {
       const res = await vaultApi.unlockFolder(selectedFolder._id || selectedFolder.id, unlockPassword);
       if (!res.ok) {
-        throw new Error(res.data?.error || res.data?.message || 'Incorrect password or unlock failed.');
+        if ([401, 403].includes(res.status)) {
+          setUnlockModalVisible(false);
+          setUnlockPassword('');
+          Alert.alert('Folder locked', res.data?.error || 'Folder access was denied. Sign in again.');
+          onForceLogout?.();
+          return;
+        }
+        throw new Error(res.data?.error || res.data?.message || 'Could not reach the vault. Please retry.');
       }
       const data = res.data || res;
       setUnlockModalVisible(false);
@@ -121,27 +128,7 @@ const VaultFoldersView = ({ onFolderUnlocked, onOpenTrash, onOpenPasswordVault, 
         });
       }
     } catch (err) {
-      console.error('Failed to unlock folder:', err);
-      setUnlockModalVisible(false);
-      setUnlockPassword('');
-      Alert.alert(
-        'Security Alert - Incorrect Password',
-        'Galat password daalne ki wajah se security protocol ke taht session terminate kar diya gaya hai. Kripya dobara login karein.',
-        [
-          {
-            text: 'OK',
-            onPress: () => {
-              if (onForceLogout) {
-                onForceLogout();
-              }
-            },
-          },
-        ]
-      );
-      // Also immediately trigger logout so user cannot stay logged in
-      if (onForceLogout) {
-        onForceLogout();
-      }
+      Alert.alert('Could not unlock folder', err.message);
     } finally {
       setUnlocking(false);
     }

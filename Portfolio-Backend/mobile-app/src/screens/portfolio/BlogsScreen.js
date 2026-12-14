@@ -27,9 +27,7 @@ export default function BlogsScreen({ onNavigate, initialFilter = 'publish' }) {
     try {
       // 1. Read from local SQLite first
       const localBlogs = await PortfolioDao.getBlogs();
-      if (localBlogs && localBlogs.length > 0) {
-        setBlogs(localBlogs);
-      }
+      setBlogs(localBlogs);
 
       // 2. Refresh from server in background if reachable
       try {
@@ -69,7 +67,6 @@ export default function BlogsScreen({ onNavigate, initialFilter = 'publish' }) {
             try {
               await PortfolioDao.deleteBlog(id);
               fetchBlogs();
-              api.deleteBlog(id).catch(() => {});
             } catch (e) {
               Alert.alert('Error', 'Failed to delete blog.');
             }

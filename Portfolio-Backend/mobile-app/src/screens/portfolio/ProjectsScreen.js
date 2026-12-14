@@ -28,9 +28,7 @@ export default function ProjectsScreen({ onNavigate, initialFilter = 'publish' }
     try {
       // 1. Read from local SQLite first
       const localProjects = await PortfolioDao.getProjects();
-      if (localProjects && localProjects.length > 0) {
-        setProjects(localProjects);
-      }
+      setProjects(localProjects);
 
       // 2. Fetch remote in background if reachable
       try {
@@ -70,7 +68,6 @@ export default function ProjectsScreen({ onNavigate, initialFilter = 'publish' }
             try {
               await PortfolioDao.deleteProject(id);
               fetchProjects();
-              api.deleteProject(id).catch(() => {});
             } catch (e) {
               Alert.alert('Error', 'Failed to delete project.');
             }

@@ -41,6 +41,17 @@ export const getDatabase = async () => {
         }
       }
 
+      const addColumn = async (table, column, definition) => {
+        const columns = await db.getAllAsync(`PRAGMA table_info(${table})`);
+        if (!columns.some((item) => item.name === column)) {
+          await db.execAsync(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+        }
+      };
+      await addColumn('finance_transactions', 'sub_items', "TEXT DEFAULT '[]'");
+      await addColumn('finance_budgets', 'monthly_income', "REAL DEFAULT 0");
+      await addColumn('finance_budgets', 'investment_target', "REAL DEFAULT 0");
+      await addColumn('portfolio_blogs', 'editor_fields', "TEXT DEFAULT '{}'");
+      await addColumn('portfolio_projects', 'editor_fields', "TEXT DEFAULT '{}'");
       // NQT question records are isolated by user. Existing bundled question rows are retained as legacy data.
       try {
         await db.execAsync("ALTER TABLE nqt_questions ADD COLUMN user_id TEXT NOT NULL DEFAULT 'legacy';");

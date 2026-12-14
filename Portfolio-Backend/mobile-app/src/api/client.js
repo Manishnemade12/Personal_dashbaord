@@ -216,7 +216,7 @@ export const api = {
   clearAllFinance: () => request('/finance/clear-all', { method: 'DELETE' }),
 
   // Investment Management (/api/investments)
-  getHoldings: () => request('/investments/holdings'),
+  getHoldings: (refresh = false) => request(refresh ? '/investments/holdings?refresh=true' : '/investments/holdings'),
   createHolding: (data) => request('/investments/holdings', { method: 'POST', body: data }),
   updateHolding: (id, data) => request(`/investments/holdings/${id}`, { method: 'PUT', body: data }),
   deleteHolding: (id) => request(`/investments/holdings/${id}`, { method: 'DELETE' }),
@@ -311,8 +311,6 @@ export const api = {
     request(`/diet/calorie-history?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`),
 
   // AI Stock Analyzer & Interactive Chat (/api/investments/*)
-  analyzeStocksWithAi: (data) => request('/investments/ai-analyze', { method: 'POST', body: data }),
-  chatWithStockAi: (data) => request('/investments/ai-chat', { method: 'POST', body: data }),
   getStockChatSessions: () => request('/investments/ai-chat/sessions'),
   getStockChatSession: (id) => request(`/investments/ai-chat/sessions/${id}`),
   saveStockChatSession: (data) => request('/investments/ai-chat/sessions', { method: 'POST', body: data }),

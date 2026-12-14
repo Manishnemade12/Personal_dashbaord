@@ -16,6 +16,8 @@ export const PortfolioDao = {
     sql += ` ORDER BY created_at DESC`;
     const rows = await db.getAllAsync(sql, params);
     return rows.map((r) => ({
+      description: r.content, images: r.cover_image_uri ? [r.cover_image_uri] : [],
+      ...JSON.parse(r.editor_fields || '{}'),
       _id: r.server_id || r.client_id,
       client_id: r.client_id,
       server_id: r.server_id,
@@ -46,21 +48,25 @@ export const PortfolioDao = {
       ? JSON.stringify(blogData.tags)
       : blogData.tags || '[]';
 
+    if (isSyncPull && existing && await SyncOutboxDao.hasPending('portfolio_blog', existing.client_id)) return existing.client_id;
+    if (isSyncPull && !existing && blogData.isDeleted) return;
+    const editorFields = JSON.stringify({ images: blogData.images, blogcategory: blogData.blogcategory });
+
     if (existing) {
       await db.runAsync(
         `UPDATE portfolio_blogs SET 
-          server_id = COALESCE(?, server_id),
+          editor_fields = ?, server_id = COALESCE(?, server_id),
           title = ?, slug = ?, content = ?, excerpt = ?, tags = ?,
           cover_image_uri = ?, status = ?, sync_status = ?, is_deleted = ?, updated_at = ?
          WHERE client_id = ?`,
         [
-          serverId,
+          editorFields, serverId,
           blogData.title,
           blogData.slug || '',
-          blogData.content || '',
+          blogData.description ?? blogData.content ?? '',
           blogData.excerpt || '',
           tagsStr,
-          blogData.coverImage || blogData.cover_image_uri || '',
+          blogData.images?.[0] || blogData.coverImage || blogData.cover_image_uri || '',
           blogData.status || 'draft',
           isSyncPull ? 'SYNCED' : 'PENDING_UPDATE',
           blogData.isDeleted || blogData.is_deleted ? 1 : 0,
@@ -78,18 +84,18 @@ export const PortfolioDao = {
     } else {
       await db.runAsync(
         `INSERT INTO portfolio_blogs (
-          client_id, server_id, title, slug, content, excerpt, tags,
+          client_id, editor_fields, server_id, title, slug, content, excerpt, tags,
           cover_image_uri, status, sync_status, is_deleted, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         [
           clientId,
-          serverId,
+          editorFields, serverId,
           blogData.title,
           blogData.slug || '',
-          blogData.content || '',
+          blogData.description ?? blogData.content ?? '',
           blogData.excerpt || '',
           tagsStr,
-          blogData.coverImage || blogData.cover_image_uri || '',
+          blogData.images?.[0] || blogData.coverImage || blogData.cover_image_uri || '',
           blogData.status || 'draft',
           isSyncPull ? 'SYNCED' : 'PENDING_CREATE',
           now,
@@ -136,6 +142,8 @@ export const PortfolioDao = {
     sql += ` ORDER BY sort_order ASC, created_at DESC`;
     const rows = await db.getAllAsync(sql, params);
     return rows.map((r) => ({
+      images: r.image_uri ? [r.image_uri] : [], tags: JSON.parse(r.tech_stack || '[]'), livepreview: r.live_url,
+      ...JSON.parse(r.editor_fields || '{}'),
       _id: r.server_id || r.client_id,
       client_id: r.client_id,
       server_id: r.server_id,
@@ -165,23 +173,27 @@ export const PortfolioDao = {
 
     const techStr = Array.isArray(projData.techStack)
       ? JSON.stringify(projData.techStack)
-      : projData.tech_stack || '[]';
+      : JSON.stringify(projData.tags || []);
+
+    if (isSyncPull && existing && await SyncOutboxDao.hasPending('portfolio_project', existing.client_id)) return existing.client_id;
+    if (isSyncPull && !existing && projData.isDeleted) return;
+    const editorFields = JSON.stringify({ images: projData.images, slug: projData.slug, client: projData.client, projectcategory: projData.projectcategory, tags: projData.tags, livepreview: projData.livepreview });
 
     if (existing) {
       await db.runAsync(
         `UPDATE portfolio_projects SET
-          server_id = COALESCE(?, server_id),
+          editor_fields = ?, server_id = COALESCE(?, server_id),
           title = ?, description = ?, tech_stack = ?, github_url = ?, live_url = ?,
           image_uri = ?, status = ?, sort_order = ?, sync_status = ?, is_deleted = ?, updated_at = ?
          WHERE client_id = ?`,
         [
-          serverId,
+          editorFields, serverId,
           projData.title,
           projData.description || '',
           techStr,
           projData.githubUrl || projData.github_url || '',
-          projData.liveUrl || projData.live_url || '',
-          projData.image || projData.image_uri || '',
+          projData.livepreview || projData.liveUrl || projData.live_url || '',
+          projData.images?.[0] || projData.image || projData.image_uri || '',
           projData.status || 'publish',
           Number(projData.sortOrder || projData.sort_order || 0),
           isSyncPull ? 'SYNCED' : 'PENDING_UPDATE',
@@ -200,18 +212,18 @@ export const PortfolioDao = {
     } else {
       await db.runAsync(
         `INSERT INTO portfolio_projects (
-          client_id, server_id, title, description, tech_stack, github_url, live_url,
+          client_id, editor_fields, server_id, title, description, tech_stack, github_url, live_url,
           image_uri, status, sort_order, sync_status, is_deleted, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         [
           clientId,
-          serverId,
+          editorFields, serverId,
           projData.title,
           projData.description || '',
           techStr,
           projData.githubUrl || projData.github_url || '',
-          projData.liveUrl || projData.live_url || '',
-          projData.image || projData.image_uri || '',
+          projData.livepreview || projData.liveUrl || projData.live_url || '',
+          projData.images?.[0] || projData.image || projData.image_uri || '',
           projData.status || 'publish',
           Number(projData.sortOrder || projData.sort_order || 0),
           isSyncPull ? 'SYNCED' : 'PENDING_CREATE',
