@@ -2,7 +2,7 @@
  * SQLite Relational Database DDL Schema for Portfolio Admin Offline-First Architecture.
  */
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const CREATE_TABLES_SQL = [
   // Versioning and migrations
@@ -138,6 +138,7 @@ export const CREATE_TABLES_SQL = [
 
   // Finance Transactions
   `CREATE TABLE IF NOT EXISTS finance_transactions (
+    sub_items TEXT DEFAULT '[]',
     client_id TEXT PRIMARY KEY,
     server_id TEXT UNIQUE,
     type TEXT NOT NULL,
@@ -156,6 +157,8 @@ export const CREATE_TABLES_SQL = [
 
   // Finance Budgets
   `CREATE TABLE IF NOT EXISTS finance_budgets (
+    monthly_income REAL DEFAULT 0,
+    investment_target REAL DEFAULT 0,
     client_id TEXT PRIMARY KEY,
     server_id TEXT UNIQUE,
     month TEXT NOT NULL UNIQUE,
@@ -205,6 +208,7 @@ export const CREATE_TABLES_SQL = [
 
   // Portfolio Blogs
   `CREATE TABLE IF NOT EXISTS portfolio_blogs (
+    editor_fields TEXT DEFAULT '{}',
     client_id TEXT PRIMARY KEY,
     server_id TEXT UNIQUE,
     title TEXT NOT NULL,
@@ -222,6 +226,7 @@ export const CREATE_TABLES_SQL = [
 
   // Portfolio Projects
   `CREATE TABLE IF NOT EXISTS portfolio_projects (
+    editor_fields TEXT DEFAULT '{}',
     client_id TEXT PRIMARY KEY,
     server_id TEXT UNIQUE,
     title TEXT NOT NULL,

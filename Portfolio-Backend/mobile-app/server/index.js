@@ -72,6 +72,8 @@ app.get('/api/health', (req, res) => {
 
 // Disable caching for HTML files so browsers always load new bundle hashes immediately
 app.use((req, res, next) => {
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
   if (req.path === '/' || req.path.endsWith('.html')) {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Pragma', 'no-cache');
@@ -82,6 +84,17 @@ app.use((req, res, next) => {
 
 // Serve frontend static web build directly from port 5000
 const distPath = path.resolve(__dirname, '../dist');
+// The SQLite WASM request runs inside a worker, outside the page resource timeline.
+app.get('/offline-assets.json', async (_req, res, next) => {
+  const assetDirs = ['_expo/static/js/web', 'assets/node_modules/expo-sqlite/web/wa-sqlite'];
+  try {
+    const groups = await Promise.all(assetDirs.map(async (dir) => {
+      const files = await require('fs/promises').readdir(path.join(distPath, dir));
+      return files.filter((name) => /\.(js|wasm)$/.test(name)).map((name) => dir + '/' + name);
+    }));
+    res.set('Cache-Control', 'no-store').json(groups.flat());
+  } catch (err) { next(err); }
+});
 app.use(express.static(distPath, {
   setHeaders: (res, filePath) => {
     if (filePath.endsWith('.html')) {

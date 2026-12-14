@@ -92,7 +92,10 @@ class SyncEngine {
    * Execute full bidirectional synchronization: Push Outbox -> Pull Remote Deltas -> Reconcile Alarms
    */
   async syncNow() {
-    if (this.isSyncing) return;
+    if (this.isSyncing) {
+      this.syncRequested = true;
+      return;
+    }
     if (!this.isOnline) {
       this.pendingCount = await SyncOutboxDao.getPendingCount();
       this.notifyListeners();
@@ -102,6 +105,7 @@ class SyncEngine {
     this.isSyncing = true;
     this.notifyListeners();
 
+    let appliedCount = 0;
     try {
       // ================= 1. PUSH PHASE =================
       const pendingMutations = await SyncOutboxDao.getPendingMutations(50);
@@ -119,8 +123,9 @@ class SyncEngine {
             for (const res of pushResponse.results) {
               if (res.status === 'applied') {
                 await SyncOutboxDao.markCompleted(res.mutationId);
-              } else if (res.status === 'error' || res.status === 'rejected') {
-                await SyncOutboxDao.recordFailure(res.mutationId, res.error);
+                appliedCount++;
+              } else if (res.status === 'error' || res.status === 'rejected' || res.status === 'not_found') {
+                await SyncOutboxDao.recordFailure(res.mutationId, res.error || res.status);
               }
             }
           }
@@ -211,6 +216,9 @@ class SyncEngine {
           }
 
           // Study Flow (Offline Sync)
+          if (Array.isArray(changes.studyFields)) {
+            for (const field of changes.studyFields) await StudyDao.saveField(field);
+          }
           if (Array.isArray(changes.studySubjects)) {
             for (const s of changes.studySubjects) {
               await StudyDao.saveSubject(s, true);
@@ -221,6 +229,9 @@ class SyncEngine {
               await StudyDao.saveChunk(c, true);
             }
           }
+          if (Array.isArray(changes.studyQuizQuestions)) {
+            for (const question of changes.studyQuizQuestions) await StudyDao.saveQuizQuestion(question);
+          }
           if (Array.isArray(changes.studyWeakQuestions)) {
             for (const w of changes.studyWeakQuestions) {
               await StudyDao.saveWeakQuestion(w, true);
@@ -230,7 +241,7 @@ class SyncEngine {
           // Reconcile offline alarms with newly pulled events
           reconcileAlarms().catch(() => {});
 
-          if (serverTime) {
+          if (serverTime && this.pendingCount === 0) {
             this.lastSyncedAt = serverTime;
             await AsyncStorage.setItem(LAST_SYNCED_KEY, serverTime);
           }
@@ -244,6 +255,12 @@ class SyncEngine {
       this.isSyncing = false;
       this.pendingCount = await SyncOutboxDao.getPendingCount();
       this.notifyListeners();
+      // Drain successful batches without retrying a permanently failing batch in a loop.
+      if (this.isOnline && (this.pendingCount > 0 || this.syncRequested)) {
+        const retryDelay = appliedCount > 0 || this.syncRequested ? 1500 : 30000;
+        this.syncRequested = false;
+        this.scheduleSync(retryDelay);
+      }
     }
   }
 }

@@ -47,6 +47,8 @@ export const SyncOutboxDao = {
         [mutationId, entityName, action, clientId, JSON.stringify(payload || {}), now, now]
       );
 
+      // Debounced sync also handles changes made while the device is online.
+      import('../../services/syncEngine').then(({ syncEngine }) => syncEngine.scheduleSync()).catch(() => {});
       return mutationId;
     } catch (err) {
       console.warn('[SyncOutboxDao.enqueueMutation Exception]', err.message);
@@ -62,25 +64,33 @@ export const SyncOutboxDao = {
     const rows = await db.getAllAsync(
       `SELECT * FROM sync_outbox 
        WHERE status = 'PENDING' 
-       ORDER BY created_at ASC 
+       ORDER BY created_at ASC, rowid ASC
        LIMIT ?`,
       [limit]
     );
 
-    return rows.map((r) => ({
-      mutationId: r.mutation_id,
-      entity: r.entity_name,
-      action: r.action,
-      clientId: r.client_id,
-      payload: JSON.parse(r.payload || '{}'),
-      retryCount: r.retry_count,
-      createdAt: r.created_at,
-    }));
+    return rows.map((row) => {
+      const { _id, serverId, ...payload } = JSON.parse(row.payload || '{}');
+      return {
+        mutationId: row.mutation_id, entity: row.entity_name, action: row.action,
+        clientId: row.client_id, serverId: serverId || _id || undefined,
+        payload, retryCount: row.retry_count, createdAt: row.created_at,
+      };
+    });
+
   },
 
   /**
    * Get count of pending mutations
    */
+  async hasPending(entity, clientId) {
+    const db = await getDatabase();
+    return Boolean(await db.getFirstAsync(
+      "SELECT 1 FROM sync_outbox WHERE entity_name = ? AND client_id = ? AND status = 'PENDING' LIMIT 1",
+      [entity, clientId]
+    ));
+  },
+
   async getPendingCount() {
     const db = await getDatabase();
     const row = await db.getFirstAsync(

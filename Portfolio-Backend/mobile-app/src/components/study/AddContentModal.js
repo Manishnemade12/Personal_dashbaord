@@ -22,6 +22,7 @@ const MODES = [
   { id: 'auto', label: 'Auto Detect', icon: 'sparkles' },
   { id: 'subject', label: 'AI → Subject', icon: 'sparkles' },
   { id: 'chunk', label: 'To Sub-chunk', icon: 'git-branch-outline' },
+  { id: 'local', label: 'Offline chunks', icon: 'cut-outline' },
   { id: 'manual', label: 'Manual', icon: 'create-outline' },
 ];
 
@@ -89,13 +90,39 @@ export default function AddContentModal({
       return;
     }
 
-    if (mode === 'subject' && !selectedSubjectId) {
+    if ((mode === 'subject' || mode === 'local') && !selectedSubjectId) {
       Alert.alert('Notice', 'Please select an existing subject to add notes under.');
       return;
     }
 
     if (mode === 'chunk' && !selectedParentChunkId) {
       Alert.alert('Notice', 'Please select a parent chunk to add sub-sections under.');
+      return;
+    }
+
+    if (mode === 'local') {
+      // Split at paragraph/word boundaries without dropping any source text.
+      const parts = [];
+      for (let start = 0; start < text.length;) {
+        let end = Math.min(start + 4000, text.length);
+        if (end < text.length) {
+          const boundary = text.slice(start, end).search(/\s+\S*$/);
+          if (boundary > 2000) end = start + boundary;
+          const last = text.charCodeAt(end - 1);
+          if (last >= 0xd800 && last <= 0xdbff) end--;
+        }
+        parts.push(text.slice(start, end));
+        start = end;
+      }
+      setPreviewTree({ subjects: [{
+        name: subjects.find((s) => s.id === selectedSubjectId)?.name || 'Study notes',
+        chunks: parts.map((part, index) => ({
+          title: `Notes part ${index + 1}`,
+          summary: part.trim().slice(0, 160), notes: part,
+          keyPoints: [], terms: [], quiz: [],
+        })),
+      }], _meta: { usedAi: false, method: 'local' } });
+      setStep('preview');
       return;
     }
 
@@ -238,7 +265,7 @@ export default function AddContentModal({
 
     try {
       const target = { fieldId };
-      if (mode === 'subject' && selectedSubjectId) {
+      if ((mode === 'subject' || mode === 'local') && selectedSubjectId) {
         target.subjectId = selectedSubjectId;
       } else if (mode === 'chunk' && selectedParentChunkId) {
         target.parentChunkId = selectedParentChunkId;
@@ -247,10 +274,8 @@ export default function AddContentModal({
       // Save directly to SQLite (offline-first single source of truth)
       await StudyDao.importTree(previewTree, target);
 
-      // Best effort sync with backend
-      try {
-        await api.post('/study/import-tree', { tree: previewTree, target });
-      } catch (e) {}
+      // Queue a sync without waiting for the network before closing the dialog.
+      import('../../services/syncEngine').then(({ syncEngine }) => syncEngine.scheduleSync()).catch(() => {});
 
       setIsSaving(false);
       onContentImported?.();
@@ -407,7 +432,7 @@ export default function AddContentModal({
                 </View>
 
                 {/* Mode Dependent Selectors */}
-                {mode === 'subject' && (
+                {(mode === 'subject' || mode === 'local') && (
                   <View style={styles.selectorBlock}>
                     <Text style={styles.inputLabel}>Select Target Subject:</Text>
                     {subjects.length === 0 ? (
@@ -442,7 +467,7 @@ export default function AddContentModal({
                       </ScrollView>
                     )}
                     <Text style={styles.emptySelectorText}>
-                      AI will split long content into focused 250–500 word chunks and save them under this subject.
+                      {mode === 'local' ? 'Split the original text into parts on this device; no internet or AI is needed.' : 'AI will split long content into focused chunks and save them under this subject.'}
                     </Text>
                   </View>
                 )}
@@ -571,7 +596,7 @@ export default function AddContentModal({
                   >
                     <Ionicons name="sparkles" size={15} color="#ffffff" style={{ marginRight: 6 }} />
                     <Text style={styles.confirmBtnText} numberOfLines={1}>
-                      {mode === 'manual' ? 'Save Chunk' : mode === 'subject' ? 'Create Subject Chunks' : 'Organize with AI'}
+                      {mode === 'manual' ? 'Save Chunk' : mode === 'local' ? 'Preview Offline Chunks' : mode === 'subject' ? 'Create Subject Chunks' : 'Organize with AI'}
                     </Text>
                   </TouchableOpacity>
                 </View>

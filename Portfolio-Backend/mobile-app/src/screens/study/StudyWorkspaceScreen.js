@@ -34,6 +34,7 @@ import WeakTopicsScreen from './WeakTopicsScreen';
 import RevisionReportScreen from './RevisionReportScreen';
 import DailyQuizSettingsScreen from './DailyQuizSettingsScreen';
 import StudySearchScreen from './StudySearchScreen';
+import ManageChaptersScreen from './ManageChaptersScreen';
 
 export default function StudyWorkspaceScreen({
   onExit,
@@ -45,7 +46,7 @@ export default function StudyWorkspaceScreen({
   const isSmall = width < 500;
   const isNarrow = width < 380;
 
-  const currentFieldId = activeField?.id || activeField?.clientId || 'field_ssc';
+  const currentFieldId = activeField?.clientId || activeField?.id || 'field_ssc';
   const currentFieldName = activeField?.name || 'Study Flow';
   const currentFieldColor = activeField?.color || '#6366f1';
   const currentFieldIcon = activeField?.icon || 'book';
@@ -72,8 +73,15 @@ export default function StudyWorkspaceScreen({
         StudyDao.getSubjects('admin', currentFieldId),
         StudyDao.getChunks(null, 'admin', currentFieldId),
       ]);
+      const subjectIds = new Map((subs || []).flatMap((subject) =>
+        [subject.id, subject.clientId, subject.serverId].filter(Boolean).map((id) => [id, subject.id])));
+      const chunkIds = new Map((chs || []).flatMap((chunk) =>
+        [chunk.id, chunk.clientId, chunk.serverId].filter(Boolean).map((id) => [id, chunk.id])));
       setSubjects(subs || []);
-      setChunks(chs || []);
+      setChunks((chs || []).map((chunk) => ({ ...chunk,
+        subjectId: subjectIds.get(chunk.subjectId) || chunk.subjectId,
+        parentChunkId: chunkIds.get(chunk.parentChunkId) || chunk.parentChunkId,
+      })));
     } catch (err) {
       console.warn('[StudyWorkspace] refreshData error:', err);
     }
@@ -231,6 +239,9 @@ export default function StudyWorkspaceScreen({
         return (
           <RevisionReportScreen onBackToHub={() => handleNavigateView('quiz_hub')} />
         );
+
+      case 'manage_chapters':
+        return <ManageChaptersScreen subjects={subjects} chunks={chunks} onRefresh={refreshData} />;
 
       case 'quiz_settings':
         return (

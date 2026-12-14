@@ -352,11 +352,12 @@ export const StudyDao = {
       [now, isSyncPull ? 'SYNCED' : 'PENDING', now, target.client_id]
     );
 
-    // Reassign subjects of this field to default field_ssc so data is safely retained
-    await db.runAsync(
-      `UPDATE study_subjects SET field_id = 'field_ssc', sync_status = 'PENDING', updated_at = ? WHERE field_id = ?`,
-      [now, target.client_id]
-    );
+    // Preserve subjects when their workspace is deleted, and sync the move too.
+    const affected = await db.getAllAsync(`SELECT client_id, server_id FROM study_subjects WHERE is_deleted = 0 AND (field_id = ? OR field_id = ?)`, [target.client_id, target.server_id || target.client_id]);
+    for (const subject of affected) {
+      await db.runAsync(`UPDATE study_subjects SET field_id = 'field_ssc', sync_status = ?, updated_at = ? WHERE client_id = ?`, [isSyncPull ? 'SYNCED' : 'PENDING', now, subject.client_id]);
+      if (!isSyncPull) await safeEnqueue('UPDATE', 'study_subject', subject.client_id, { fieldId: 'field_ssc' }, subject.server_id);
+    }
 
     if (!isSyncPull) {
       await safeEnqueue('DELETE', 'study_field', target.client_id, {}, target.server_id);
@@ -374,8 +375,8 @@ export const StudyDao = {
         sql += ` AND (field_id = ? OR field_id IS NULL OR field_id = '')`;
         params.push(fieldId);
       } else {
-        sql += ` AND field_id = ?`;
-        params.push(fieldId);
+        sql += ` AND (field_id = ? OR field_id IN (SELECT server_id FROM study_fields WHERE client_id = ?) OR field_id IN (SELECT client_id FROM study_fields WHERE server_id = ?))`;
+        params.push(fieldId, fieldId, fieldId);
       }
     }
     sql += ` ORDER BY order_index ASC, created_at ASC`;
@@ -474,15 +475,15 @@ export const StudyDao = {
     const params = [userId];
 
     if (subjectId) {
-      sql += ` AND (subject_id = ? OR subject_id IN (SELECT client_id FROM study_subjects WHERE server_id = ?))`;
-      params.push(subjectId, subjectId);
+      sql += ` AND (subject_id = ? OR subject_id IN (SELECT client_id FROM study_subjects WHERE server_id = ?) OR subject_id IN (SELECT server_id FROM study_subjects WHERE client_id = ?))`;
+      params.push(subjectId, subjectId, subjectId);
     } else if (fieldId) {
       if (fieldId === 'field_ssc') {
-        sql += ` AND subject_id IN (SELECT client_id FROM study_subjects WHERE is_deleted = 0 AND (field_id = ? OR field_id IS NULL OR field_id = ''))`;
-        params.push(fieldId);
+        sql += ` AND subject_id IN (SELECT client_id FROM study_subjects WHERE is_deleted = 0 AND (field_id = ? OR field_id IS NULL OR field_id = '') UNION SELECT server_id FROM study_subjects WHERE is_deleted = 0 AND (field_id = ? OR field_id IS NULL OR field_id = ''))`;
+        params.push(fieldId, fieldId);
       } else {
-        sql += ` AND subject_id IN (SELECT client_id FROM study_subjects WHERE is_deleted = 0 AND field_id = ?)`;
-        params.push(fieldId);
+        sql += ` AND subject_id IN (SELECT client_id FROM study_subjects WHERE is_deleted = 0 AND (field_id = ? OR field_id IN (SELECT server_id FROM study_fields WHERE client_id = ?)) UNION SELECT server_id FROM study_subjects WHERE is_deleted = 0 AND (field_id = ? OR field_id IN (SELECT server_id FROM study_fields WHERE client_id = ?)))`;
+        params.push(fieldId, fieldId, fieldId, fieldId);
       }
     }
 
@@ -711,14 +712,28 @@ export const StudyDao = {
     );
     if (!target) return;
 
-    // Soft delete chunk and sub-chunks
-    await db.runAsync(
-      `UPDATE study_chunks SET is_deleted = 1, deleted_at = ?, sync_status = ?, updated_at = ? WHERE client_id = ? OR parent_chunk_id = ?`,
-      [now, isSyncPull ? 'SYNCED' : 'PENDING', now, target.client_id, target.client_id]
+    // Walk the whole hierarchy using both identifiers (older records may use
+    // either one in parent_chunk_id). Each tombstone must reach the server.
+    const descendants = await db.getAllAsync(
+      `WITH RECURSIVE subtree(client_id, server_id) AS (
+        SELECT client_id, server_id FROM study_chunks WHERE client_id = ?
+        UNION
+        SELECT child.client_id, child.server_id FROM study_chunks child
+        JOIN subtree parent ON child.parent_chunk_id = parent.client_id
+          OR (parent.server_id IS NOT NULL AND child.parent_chunk_id = parent.server_id)
+      ) SELECT client_id, server_id FROM subtree`, [target.client_id]
     );
-
-    if (!isSyncPull) {
-      await safeEnqueue('DELETE', 'study_chunk', target.client_id, {}, target.server_id);
+    for (const item of descendants) {
+      const questions = await db.getAllAsync(`SELECT client_id, server_id FROM study_quiz_questions WHERE is_deleted = 0 AND (chunk_id = ? OR chunk_id = ?)`, [item.client_id, item.server_id || item.client_id]);
+      for (const question of questions) {
+        await db.runAsync(`UPDATE study_quiz_questions SET is_deleted = 1, deleted_at = ?, sync_status = ?, updated_at = ? WHERE client_id = ?`, [now, isSyncPull ? 'SYNCED' : 'PENDING', now, question.client_id]);
+        if (!isSyncPull) await safeEnqueue('DELETE', 'study_quiz_question', question.client_id, {}, question.server_id);
+      }
+      await db.runAsync(
+        `UPDATE study_chunks SET is_deleted = 1, deleted_at = ?, sync_status = ?, updated_at = ? WHERE client_id = ?`,
+        [now, isSyncPull ? 'SYNCED' : 'PENDING', now, item.client_id]
+      );
+      if (!isSyncPull) await safeEnqueue('DELETE', 'study_chunk', item.client_id, {}, item.server_id);
     }
   },
 
@@ -1309,6 +1324,24 @@ export const StudyDao = {
 
   // ================= SYNC PULL INGESTION =================
 
+  async saveField(data) {
+    const db = await getDatabase();
+    const serverId = data.server_id || data.serverId || (data._id ? String(data._id) : null);
+    const clientId = data.client_id || data.clientId || generateUUID();
+    const existing = await db.getFirstAsync(`SELECT client_id FROM study_fields WHERE client_id = ? OR (server_id IS NOT NULL AND server_id = ?)`, [clientId, serverId]);
+    if (existing) {
+      const pending = await db.getFirstAsync(`SELECT 1 FROM sync_outbox WHERE entity_name = 'study_field' AND client_id = ? AND status = 'PENDING' LIMIT 1`, [existing.client_id]);
+      if (pending) return;
+    }
+    const now = new Date().toISOString();
+    const values = [serverId, data.userId || 'admin', data.name || 'Study folder', data.code || '', data.description || '', data.icon || 'school-outline', data.color || '#6366f1', data.systemPrompt || '', data.isDefault ? 1 : 0, data.orderIndex ?? 0, data.isDeleted ? 1 : 0, data.deletedAt || null, data.updatedAt || now];
+    if (existing) {
+      await db.runAsync(`UPDATE study_fields SET server_id = ?, user_id = ?, name = ?, code = ?, description = ?, icon = ?, color = ?, system_prompt = ?, is_default = ?, order_index = ?, is_deleted = ?, deleted_at = ?, updated_at = ?, sync_status = 'SYNCED' WHERE client_id = ?`, [...values, existing.client_id]);
+    } else {
+      await db.runAsync(`INSERT INTO study_fields (server_id, user_id, name, code, description, icon, color, system_prompt, is_default, order_index, is_deleted, deleted_at, updated_at, client_id, created_at, sync_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED')`, [...values, clientId, data.createdAt || now]);
+    }
+  },
+
   async saveSubject(subjData, isSyncPull = false) {
     const db = await getDatabase();
     const clientId = subjData.client_id || subjData.clientId || generateUUID();
@@ -1319,6 +1352,13 @@ export const StudyDao = {
       [clientId, serverId]
     );
 
+    if (isSyncPull && existing) {
+      const pending = await db.getFirstAsync(`SELECT 1 FROM sync_outbox WHERE entity_name = 'study_subject' AND client_id = ? AND status = 'PENDING' LIMIT 1`, [existing.client_id]);
+      if (pending) return;
+    }
+    const incomingFieldId = subjData.fieldId || subjData.field_id || 'field_ssc';
+    const field = await db.getFirstAsync(`SELECT client_id FROM study_fields WHERE client_id = ? OR server_id = ?`, [incomingFieldId, incomingFieldId]);
+    const fieldId = field?.client_id || incomingFieldId;
     const name = subjData.name || 'Untitled Subject';
     const description = subjData.description || '';
     const orderIndex = subjData.orderIndex ?? subjData.order_index ?? 0;
@@ -1331,6 +1371,7 @@ export const StudyDao = {
       await db.runAsync(
         `UPDATE study_subjects SET
           server_id = COALESCE(?, server_id),
+          field_id = ?,
           name = ?,
           description = ?,
           order_index = ?,
@@ -1339,15 +1380,15 @@ export const StudyDao = {
           deleted_at = ?,
           updated_at = ?
          WHERE client_id = ?`,
-        [serverId, name, description, orderIndex, isSyncPull ? 'SYNCED' : 'PENDING', isDeleted, deletedAt, updatedAt, existing.client_id]
+        [serverId, fieldId, name, description, orderIndex, isSyncPull ? 'SYNCED' : 'PENDING', isDeleted, deletedAt, updatedAt, existing.client_id]
       );
     } else {
       await db.runAsync(
         `INSERT INTO study_subjects (
-          client_id, server_id, user_id, name, description, order_index,
+          client_id, server_id, user_id, field_id, name, description, order_index,
           sync_status, is_deleted, deleted_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [clientId, serverId, subjData.userId || 'admin', name, description, orderIndex, isSyncPull ? 'SYNCED' : 'PENDING', isDeleted, deletedAt, createdAt, updatedAt]
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [clientId, serverId, subjData.userId || 'admin', fieldId, name, description, orderIndex, isSyncPull ? 'SYNCED' : 'PENDING', isDeleted, deletedAt, createdAt, updatedAt]
       );
     }
   },
@@ -1362,6 +1403,10 @@ export const StudyDao = {
       [clientId, serverId]
     );
 
+    if (isSyncPull && existing) {
+      const pending = await db.getFirstAsync(`SELECT 1 FROM sync_outbox WHERE entity_name = 'study_chunk' AND client_id = ? AND status = 'PENDING' LIMIT 1`, [existing.client_id]);
+      if (pending) return;
+    }
     const subjectId = chunkData.subjectId || chunkData.subject_id;
     const parentChunkId = chunkData.parentChunkId || chunkData.parent_chunk_id || null;
     const title = chunkData.title || 'Untitled';
@@ -1413,6 +1458,30 @@ export const StudyDao = {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [clientId, serverId, chunkData.userId || 'admin', subjectId, parentChunkId, title, orderIndex, summary, notes, keyPointsStr, termsStr, revised, isSyncPull ? 'SYNCED' : 'PENDING', isDeleted, deletedAt, createdAt, updatedAt]
       );
+    }
+  },
+
+  async saveQuizQuestion(questionData) {
+    const db = await getDatabase();
+    const serverId = questionData.server_id || questionData.serverId || (questionData._id ? String(questionData._id) : null);
+    const clientId = questionData.client_id || questionData.clientId || generateUUID();
+    const existing = await db.getFirstAsync(
+      `SELECT client_id FROM study_quiz_questions WHERE client_id = ? OR (server_id IS NOT NULL AND server_id = ?)`, [clientId, serverId]);
+    if (existing) {
+      const pending = await db.getFirstAsync(`SELECT 1 FROM sync_outbox WHERE entity_name = 'study_quiz_question' AND client_id = ? AND status = 'PENDING' LIMIT 1`, [existing.client_id]);
+      if (pending) return;
+    }
+    const originalChunkId = questionData.chunkId || questionData.chunk_id;
+    const chunk = await db.getFirstAsync(`SELECT client_id FROM study_chunks WHERE client_id = ? OR server_id = ?`, [originalChunkId, originalChunkId]);
+    const now = new Date().toISOString();
+    const values = [serverId, questionData.userId || 'admin', chunk?.client_id || originalChunkId,
+      questionData.question || '', questionData.type || 'mcq', JSON.stringify(questionData.options || []),
+      questionData.answer || '', questionData.explanation || '', questionData.orderIndex ?? 0,
+      questionData.isDeleted ? 1 : 0, questionData.deletedAt || null, questionData.updatedAt || now];
+    if (existing) {
+      await db.runAsync(`UPDATE study_quiz_questions SET server_id = ?, user_id = ?, chunk_id = ?, question = ?, type = ?, options = ?, answer = ?, explanation = ?, order_index = ?, is_deleted = ?, deleted_at = ?, updated_at = ?, sync_status = 'SYNCED' WHERE client_id = ?`, [...values, existing.client_id]);
+    } else {
+      await db.runAsync(`INSERT INTO study_quiz_questions (server_id, user_id, chunk_id, question, type, options, answer, explanation, order_index, is_deleted, deleted_at, updated_at, client_id, created_at, sync_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED')`, [...values, clientId, questionData.createdAt || now]);
     }
   },
 

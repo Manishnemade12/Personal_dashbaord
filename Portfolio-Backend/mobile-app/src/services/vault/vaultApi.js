@@ -117,7 +117,8 @@ async function request(endpoint, opts = {}) {
     if (
       res.status === 401 &&
       !endpoint.includes('/auth/login') &&
-      !endpoint.includes('/auth/register')
+      !endpoint.includes('/auth/register') &&
+      !endpoint.endsWith('/unlock')
     ) {
       await setAuthToken(null);
       return { ok: false, status: 401, data: { error: 'Session expired' } };
@@ -182,6 +183,16 @@ export const vaultApi = {
       body: formData,
       isFormData: true,
       folderToken: unlockToken,
+    });
+  },
+  async getUploadUrl(folderId, fileName, fileSize, unlockToken) {
+    return request(`/folders/${folderId}/files/upload-url`, {
+      method: 'POST', body: { fileName, fileSize }, folderToken: unlockToken,
+    });
+  },
+  async confirmUpload(folderId, body, unlockToken) {
+    return request(`/folders/${folderId}/files/confirm-upload`, {
+      method: 'POST', body, folderToken: unlockToken,
     });
   },
   async localUpload(folderId, headersMeta, encryptedBuffer, unlockToken) {

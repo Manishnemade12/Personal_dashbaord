@@ -13,37 +13,13 @@ const getCurrentMonthStr = () => {
   return `${year}-${month}`;
 };
 
-const DUMMY_NOTES = [
-  'Monthly Tech Salary Credit',
-  'Web UI Consultancy & Design',
-  'Groceries, Supermarket & Dining',
-  'Broadband, Electricity & Mobile bill',
-  'Fuel & Metro card recharge',
-  'Ergonomic Desk Accessories & Clothes',
-  'Gym Subscription & Protein',
-  'OTT Streaming Subscriptions',
-];
-
-// Purge any previously seeded dummy transactions so only REAL user data is kept
-async function purgeDummyFinanceData(userId = 'admin') {
-  try {
-    await FinanceTransaction.deleteMany({
-      userId,
-      notes: { $in: DUMMY_NOTES },
-    });
-  } catch (e) {
-    console.log('[Finance Route] Purge notice:', e.message);
-  }
-}
-
 // 1. GET /api/finance/transactions
 router.get('/transactions', async (req, res) => {
   try {
     const userId = req.query.userId || 'admin';
-    await purgeDummyFinanceData(userId);
 
     const { month, category, type, search } = req.query;
-    const filter = { userId };
+    const filter = { userId, isDeleted: { $ne: true } };
 
     if (type && type !== 'all') {
       filter.type = type;
@@ -195,7 +171,6 @@ router.get('/summary', async (req, res) => {
     const userId = req.query.userId || 'admin';
     const month = req.query.month || getCurrentMonthStr();
 
-    await purgeDummyFinanceData(userId);
 
     const [y, m] = month.split('-').map(Number);
     const start = new Date(y, m - 1, 1);
@@ -203,12 +178,12 @@ router.get('/summary', async (req, res) => {
 
     const [transactions, budgetDoc, investmentTxs] = await Promise.all([
       FinanceTransaction.find({
-        userId,
+        userId, isDeleted: { $ne: true },
         date: { $gte: start, $lte: end },
       }).sort({ date: -1 }),
       FinanceBudget.findOne({ userId, month }),
       InvestmentTransaction.find({
-        userId,
+        userId, isDeleted: { $ne: true },
         type: 'BUY',
         date: { $gte: start, $lte: end },
       })

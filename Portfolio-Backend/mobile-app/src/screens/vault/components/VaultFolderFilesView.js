@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
+import { useVideoPlayer, VideoView } from 'expo-video';
 import tw from '../../../utils/tw';
 import { vaultApi, getAuthToken, getBaseUrl } from '../../../services/vault/vaultApi';
 import { vaultCrypto } from '../../../services/vault/vaultCrypto';
@@ -58,7 +59,7 @@ function isVideoFile(file) {
   const name = file?.originalName || '';
   const ext = name.split('.').pop()?.toLowerCase() || '';
   const mime = (file?.mimeType || '').toLowerCase();
-  return ['mp4', 'webm', 'mov', 'mkv', 'avi'].includes(ext) || mime.startsWith('video/');
+  return ['mp4', 'm4v', 'webm', 'mov', 'mkv', 'avi'].includes(ext) || mime.startsWith('video/');
 }
 
 function getFileBadge(file) {
@@ -69,6 +70,11 @@ function getFileBadge(file) {
   if (file?.mimeType?.includes('zip') || file?.mimeType?.includes('archive'))
     return { label: 'ZIP', color: '#f59e0b', bg: 'rgba(245,158,11,0.15)' };
   return { label: ext.slice(0, 4), color: '#38bdf8', bg: 'rgba(56,189,248,0.15)' };
+}
+
+function VaultVideoPlayer({ source }) {
+  const player = useVideoPlayer(source, (instance) => instance.play());
+  return <VideoView player={player} nativeControls contentFit="contain" style={{ width: '100%', height: '100%' }} />;
 }
 
 export default function VaultFolderFilesView({
@@ -91,6 +97,7 @@ export default function VaultFolderFilesView({
 
   // Lightbox / Image Viewer state
   const [viewerOpen, setViewerOpen] = useState(false);
+  const [videoFile, setVideoFile] = useState(null);
   const [viewerIndex, setViewerIndex] = useState(0);
   const [zoomScale, setZoomScale] = useState(1);
   const [panPosition, setPanPosition] = useState({ x: 0, y: 0 });
@@ -104,14 +111,20 @@ export default function VaultFolderFilesView({
   const fileInputRef = useRef(null);
   const countdownRef = useRef(null);
   const thumbnailsRef = useRef({});
+  const pendingImagesRef = useRef({});
+  const activeRef = useRef(true);
+  const downloads = useRef(null);
+  const panStartRef = useRef({ x: 0, y: 0 });
+  const panPositionRef = useRef(panPosition);
+  panPositionRef.current = panPosition;
 
-  // Synchronize ref for cleanup
   useEffect(() => {
-    thumbnailsRef.current = thumbnails;
-  }, [thumbnails]);
-
-  useEffect(() => {
+    activeRef.current = true;
+    const controller = new AbortController();
+    downloads.current = controller;
     return () => {
+      activeRef.current = false;
+      controller.abort();
       Object.values(thumbnailsRef.current).forEach((url) => {
         if (typeof url === 'string' && url.startsWith('blob:')) {
           try {
@@ -161,84 +174,64 @@ export default function VaultFolderFilesView({
   }, [expiresIn]);
 
   const handleLock = async () => {
-    try {
-      await vaultApi.lockFolder(folder.id || folder._id, unlockToken);
-    } catch (_) {}
     clearInterval(countdownRef.current);
     onLock?.();
+    await vaultApi.lockFolder(folder.id || folder._id, unlockToken).catch(() => {});
   };
 
-  /* ── Background Concurrent Decrypt Thumbnails for Images ── */
-  useEffect(() => {
-    if (!files || files.length === 0 || !unlockToken || !derivedKey) return;
-    if (Platform.OS !== 'web') return;
-
-    let cancelled = false;
-    const authToken = getAuthToken();
-    const baseUrl = getBaseUrl();
-    const folderId = folder.id || folder._id;
-
-    const decryptSingleImage = async (file) => {
-      const fid = file.id || file._id;
-      if (thumbnailsRef.current[fid]) return; // already decrypted
-
+  // Share in-flight work between the gallery and viewer. Decrypted URLs live
+  // only for the lifetime of this unlocked folder and are revoked on exit.
+  const loadImage = useCallback((file) => {
+    const fid = file.id || file._id;
+    if (thumbnailsRef.current[fid]) return Promise.resolve(thumbnailsRef.current[fid]);
+    if (pendingImagesRef.current[fid]) return pendingImagesRef.current[fid];
+    const task = (async () => {
+      setLoadingThumbs((prev) => ({ ...prev, [fid]: true }));
       try {
-        setLoadingThumbs((prev) => ({ ...prev, [fid]: true }));
-        const url = `${baseUrl}/folders/${folderId}/files/${fid}/raw`;
-        const resp = await fetch(url, {
-          headers: {
-            Authorization: `Bearer ${authToken}`,
-            'x-folder-token': unlockToken,
-          },
-        });
-
-        if (!resp.ok) {
-          setLoadingThumbs((prev) => ({ ...prev, [fid]: false }));
-          return;
-        }
-
-        const encBuffer = await resp.arrayBuffer();
-        if (cancelled) return;
-
-        const plainBuffer = await vaultCrypto.decryptBuffer(
-          encBuffer,
-          derivedKey,
-          file.iv,
-          file.authTag,
-        );
-
-        if (cancelled) return;
-
-        const blob = new Blob([plainBuffer], { type: file.mimeType || 'image/jpeg' });
-        const blobUrl = URL.createObjectURL(blob);
-
+        const url = `${getBaseUrl()}/folders/${folder.id || folder._id}/files/${fid}/raw`;
+        const resp = await fetch(url, { signal: downloads.current?.signal, headers: {
+          Authorization: `Bearer ${getAuthToken()}`, 'x-folder-token': unlockToken,
+        } });
+        if (!resp.ok) throw new Error(`Image download failed (${resp.status})`);
+        const encrypted = await resp.arrayBuffer();
+        if (!activeRef.current) return null;
+        const plain = await vaultCrypto.decryptBuffer(encrypted, derivedKey, file.iv, file.authTag);
+        if (!activeRef.current) return null;
+        const extension = (file.originalName || '').split('.').pop()?.toLowerCase();
+        const inferred = { mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' }[extension];
+        const mime = !file.mimeType || file.mimeType === 'application/octet-stream' ? (inferred || 'application/octet-stream') : file.mimeType;
+        const blobUrl = URL.createObjectURL(new Blob([plain], { type: mime }));
+        thumbnailsRef.current[fid] = blobUrl;
         setThumbnails((prev) => ({ ...prev, [fid]: blobUrl }));
-      } catch (e) {
-        // Ignore single image failure
+        return blobUrl;
+      } catch (err) {
+        if (activeRef.current) setError(`Could not load ${file.originalName || 'image'}: ${err.message}`);
+        return null;
       } finally {
-        setLoadingThumbs((prev) => ({ ...prev, [fid]: false }));
+        delete pendingImagesRef.current[fid];
+        if (activeRef.current) setLoadingThumbs((prev) => ({ ...prev, [fid]: false }));
+      }
+    })();
+    pendingImagesRef.current[fid] = task;
+    return task;
+  }, [derivedKey, unlockToken, folder.id, folder._id]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !unlockToken || !derivedKey) return;
+    let cancelled = false;
+    const images = files.filter(isImageFile);
+    let next = 0;
+    // Workers pick up the next image as soon as one finishes; a large image
+    // no longer blocks every image in the next batch.
+    const worker = async () => {
+      while (!cancelled && next < images.length) {
+        const file = images[next++];
+        await loadImage(file);
       }
     };
-
-    const decryptAllThumbnails = async () => {
-      const imageFilesList = files.filter((f) => isImageFile(f) && !thumbnailsRef.current[f.id || f._id]);
-      if (imageFilesList.length === 0) return;
-
-      // Parallel batch execution with chunk size of 6 concurrent requests
-      const CHUNK_SIZE = 6;
-      for (let i = 0; i < imageFilesList.length; i += CHUNK_SIZE) {
-        if (cancelled) break;
-        const chunk = imageFilesList.slice(i, i + CHUNK_SIZE);
-        await Promise.allSettled(chunk.map((f) => decryptSingleImage(f)));
-      }
-    };
-
-    decryptAllThumbnails();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [files, unlockToken, derivedKey, folder.id, folder._id]);
+    for (let i = 0; i < Math.min(3, images.length); i++) worker();
+    return () => { cancelled = true; };
+  }, [files, unlockToken, derivedKey, loadImage]);
 
   /* ── Filter images for viewer ── */
   const imageFiles = useMemo(() => files.filter(isImageFile), [files]);
@@ -246,6 +239,7 @@ export default function VaultFolderFilesView({
   const openLightbox = (file) => {
     const idx = imageFiles.findIndex((f) => (f.id || f._id) === (file.id || file._id));
     if (idx !== -1) {
+      if (Platform.OS === 'web' && derivedKey) loadImage(file);
       setViewerIndex(idx);
       setZoomScale(1);
       setPanPosition({ x: 0, y: 0 });
@@ -294,6 +288,7 @@ export default function VaultFolderFilesView({
           initialScaleRef.current = zoomScale;
         } else {
           initialDistanceRef.current = null;
+          panStartRef.current = panPositionRef.current;
           // Double tap detection
           const now = Date.now();
           if (now - lastTapRef.current < 300) {
@@ -308,6 +303,12 @@ export default function VaultFolderFilesView({
       },
       onPanResponderMove: (evt, gestureState) => {
         const touches = evt.nativeEvent.touches;
+        if (touches && touches.length === 2 && !initialDistanceRef.current) {
+          const dx = touches[0].pageX - touches[1].pageX;
+          const dy = touches[0].pageY - touches[1].pageY;
+          initialDistanceRef.current = Math.sqrt(dx * dx + dy * dy);
+          initialScaleRef.current = zoomScale;
+        }
         if (touches && touches.length === 2 && initialDistanceRef.current) {
           // Pinch-to-zoom calculation
           const dx = touches[0].pageX - touches[1].pageX;
@@ -323,10 +324,10 @@ export default function VaultFolderFilesView({
           // 1 finger move
           if (zoomScale > 1.1) {
             // Pan around zoomed image with screen boundaries
-            setPanPosition((prev) => ({
-              x: prev.x + gestureState.vx * 16,
-              y: prev.y + gestureState.vy * 16,
-            }));
+            setPanPosition({
+              x: panStartRef.current.x + gestureState.dx,
+              y: panStartRef.current.y + gestureState.dy,
+            });
           }
         }
       },
@@ -350,6 +351,16 @@ export default function VaultFolderFilesView({
     });
   }, [zoomScale, imageFiles.length]);
 
+  const mediaSource = (file) => ({
+    uri: `${getBaseUrl()}/folders/${folder.id || folder._id}/files/${file.id || file._id}/download`,
+    headers: { Authorization: `Bearer ${getAuthToken()}`, 'x-folder-token': unlockToken },
+    cache: 'reload',
+  });
+  const openVideo = (file) => {
+    setVideoFile(file);
+    if (Platform.OS === 'web' && derivedKey) loadImage(file);
+  };
+
   /* ── Download ── */
   const handleDownload = async (file) => {
     const fid = file.id || file._id;
@@ -367,16 +378,22 @@ export default function VaultFolderFilesView({
         return;
       }
 
-      // Download via token
-      const res = await vaultApi.getDownloadToken(folderId, fid, unlockToken);
-      if (res.ok) {
-        const token = res.data?.downloadToken || res.data?.token || unlockToken;
-        const baseUrl = getBaseUrl();
-        const url = `${baseUrl}/folders/${folderId}/files/${fid}/download?token=${token}&download=1`;
-        if (Platform.OS === 'web') {
-          window.open(url, '_blank');
-        }
+      if (Platform.OS !== 'web') {
+        setError('Download is currently available in the web app.');
+        return;
       }
+      // Fetch with both required headers; opening a token URL cannot authenticate.
+      const source = mediaSource(file);
+      const response = await fetch(source.uri + '?download=1', { headers: source.headers });
+      if (!response.ok) throw new Error(`Download failed (${response.status})`);
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file.originalName || 'file';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (_) {
       setError('Download failed.');
     } finally {
@@ -411,10 +428,37 @@ export default function VaultFolderFilesView({
     setError('');
 
     try {
-      const formData = new FormData();
-      formData.append('file', picked);
-
-      const res = await vaultApi.uploadFileFormData(folder.id || folder._id, formData, unlockToken);
+      let res;
+      if (Platform.OS === 'web' && derivedKey && typeof picked.arrayBuffer === 'function') {
+        // Encrypt before transport and use Drive's resumable endpoint when available.
+        const encrypted = await vaultCrypto.encryptBuffer(await picked.arrayBuffer(), derivedKey);
+        const folderId = folder.id || folder._id;
+        const upload = await vaultApi.getUploadUrl(folderId, picked.name, encrypted.ciphertext.byteLength, unlockToken);
+        if (!upload.ok) throw new Error(upload.data?.error || upload.data?.message || 'Could not start upload');
+        if (upload.data?.uploadUrl) {
+          const drive = await fetch(upload.data.uploadUrl, { method: 'PUT',
+            headers: { 'Content-Type': 'application/octet-stream' }, body: encrypted.ciphertext });
+          if (!drive.ok) throw new Error(`Storage upload failed (${drive.status})`);
+          const stored = await drive.json();
+          res = await vaultApi.confirmUpload(folderId, {
+            originalName: picked.name, mimeType: picked.type || 'application/octet-stream',
+            sizeBytes: picked.size, driveFileId: stored.id, blobName: upload.data.blobName,
+            iv: encrypted.iv, authTag: encrypted.authTag,
+          }, unlockToken);
+        } else if (upload.data?.isLocalMode) {
+          res = await vaultApi.localUpload(folderId, {
+            originalname: encodeURIComponent(picked.name), mimetype: picked.type || 'application/octet-stream',
+            iv: encrypted.iv, authtag: encrypted.authTag,
+          }, encrypted.ciphertext, unlockToken);
+        } else {
+          throw new Error('Storage did not return an upload URL');
+        }
+      } else {
+        // Native picker URI is submitted as multipart; the backend encrypts it.
+        const formData = new FormData();
+        formData.append('file', picked);
+        res = await vaultApi.uploadFileFormData(folder.id || folder._id, formData, unlockToken);
+      }
       if (res.ok) {
         await loadFiles();
       } else {
@@ -460,7 +504,10 @@ export default function VaultFolderFilesView({
   };
 
   const currentViewerImage = imageFiles[viewerIndex] || null;
-  const currentViewerUrl = currentViewerImage ? thumbnails[currentViewerImage.id || currentViewerImage._id] : null;
+  const currentViewerUrl = currentViewerImage ? (Platform.OS === 'web' ? thumbnails[currentViewerImage.id || currentViewerImage._id] : mediaSource(currentViewerImage)) : null;
+  useEffect(() => {
+    if (viewerOpen && currentViewerImage && Platform.OS === 'web' && derivedKey) loadImage(currentViewerImage);
+  }, [viewerOpen, currentViewerImage, derivedKey, loadImage]);
 
   return (
     <View style={tw`flex-1 bg-vault-bg`}>
@@ -587,7 +634,7 @@ export default function VaultFolderFilesView({
             {files.map((file) => {
               const fid = file.id || file._id;
               const isImg = isImageFile(file);
-              const thumb = thumbnails[fid];
+              const thumb = Platform.OS === 'web' ? thumbnails[fid] : (isImg ? mediaSource(file) : null);
               const isThumbLoading = loadingThumbs[fid];
               const badge = getFileBadge(file);
 
@@ -612,7 +659,7 @@ export default function VaultFolderFilesView({
                     {/* Thumbnail / Image Container */}
                     <TouchableOpacity
                       activeOpacity={isImg ? 0.85 : 0.95}
-                      onPress={() => (isImg ? openLightbox(file) : handleDownload(file))}
+                      onPress={() => (isImg ? openLightbox(file) : isVideoFile(file) ? openVideo(file) : handleDownload(file))}
                       style={[tw`w-full bg-vault-surface relative items-center justify-center`, { height: 135 }]}
                     >
                       {/* Badge in top left */}
@@ -628,7 +675,7 @@ export default function VaultFolderFilesView({
                       {/* Image Preview / Icon fallback */}
                       {isImg && thumb ? (
                         <Image
-                          source={{ uri: thumb }}
+                          source={Platform.OS === 'web' ? { uri: thumb } : thumb}
                           style={{ width: '100%', height: '100%' }}
                           resizeMode="cover"
                         />
@@ -721,18 +768,18 @@ export default function VaultFolderFilesView({
             {files.map((file) => {
               const fid = file.id || file._id;
               const isImg = isImageFile(file);
-              const thumb = thumbnails[fid];
+              const thumb = Platform.OS === 'web' ? thumbnails[fid] : (isImg ? mediaSource(file) : null);
               const badge = getFileBadge(file);
 
               return (
                 <View key={fid} style={tw`flex-row items-center p-3 gap-3`}>
                   {/* Small 44x44 thumbnail or icon */}
                   <TouchableOpacity
-                    onPress={() => (isImg ? openLightbox(file) : handleDownload(file))}
+                    onPress={() => (isImg ? openLightbox(file) : isVideoFile(file) ? openVideo(file) : handleDownload(file))}
                     style={tw`w-11 h-11 rounded-lg bg-vault-surface border border-vault-border overflow-hidden items-center justify-center`}
                   >
                     {isImg && thumb ? (
-                      <Image source={{ uri: thumb }} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
+                      <Image source={Platform.OS === 'web' ? { uri: thumb } : thumb} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
                     ) : (
                       <Ionicons
                         name={isImg ? 'image' : isVideoFile(file) ? 'videocam' : 'document'}
@@ -819,6 +866,12 @@ export default function VaultFolderFilesView({
                 </TouchableOpacity>
               ) : null}
 
+              <TouchableOpacity accessibilityLabel="Zoom out" onPress={() => { setZoomScale((s) => Math.max(1, s - 0.5)); setPanPosition({ x: 0, y: 0 }); }} style={tw`p-2 rounded-lg bg-white/10`}>
+                <Ionicons name="remove" size={20} color="#ffffff" />
+              </TouchableOpacity>
+              <TouchableOpacity accessibilityLabel="Zoom in" onPress={() => setZoomScale((s) => Math.min(4, s + 0.5))} style={tw`p-2 rounded-lg bg-white/10`}>
+                <Ionicons name="add" size={20} color="#ffffff" />
+              </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => {
                   setViewerOpen(false);
@@ -854,7 +907,7 @@ export default function VaultFolderFilesView({
                 }}
               >
                 <Image
-                  source={{ uri: currentViewerUrl }}
+                  source={Platform.OS === 'web' ? { uri: currentViewerUrl } : currentViewerUrl}
                   style={{
                     width: '100%',
                     height: '100%',
@@ -867,7 +920,7 @@ export default function VaultFolderFilesView({
             ) : (
               <View style={tw`items-center justify-center p-8`}>
                 <ActivityIndicator size="large" color="#6366f1" />
-                <Text style={tw`text-gray-400 text-xs mt-3`}>Decrypting image...</Text>
+                <Text style={tw`text-gray-400 text-xs mt-3`}>{Platform.OS !== 'web' ? 'Image preview is not available on this device yet.' : error || 'Decrypting image...'}</Text>
               </View>
             )}
           </View>
@@ -880,6 +933,22 @@ export default function VaultFolderFilesView({
             <Text style={tw`text-gray-500 text-xs`}>
               Uploaded {formatDate(currentViewerImage?.uploadedAt)}
             </Text>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={Boolean(videoFile)} transparent animationType="fade" onRequestClose={() => setVideoFile(null)}>
+        <View style={tw`flex-1 bg-black justify-center`}>
+          <View style={tw`flex-row items-center justify-between p-4`}>
+            <Text style={tw`text-white flex-1`} numberOfLines={1}>{videoFile?.originalName}</Text>
+            <TouchableOpacity accessibilityLabel="Close video" onPress={() => setVideoFile(null)} style={tw`p-2`}>
+              <Ionicons name="close" size={24} color="#fff" />
+            </TouchableOpacity>
+          </View>
+          <View style={tw`flex-1`}>
+            {videoFile && (Platform.OS !== 'web' || thumbnails[videoFile.id || videoFile._id]) ? (
+              <VaultVideoPlayer source={Platform.OS === 'web' ? thumbnails[videoFile.id || videoFile._id] : mediaSource(videoFile)} />
+            ) : <View style={tw`flex-1 items-center justify-center`}><ActivityIndicator color="#6366f1" /><Text style={tw`text-white`}>{error || 'Loading video...'}</Text></View>}
           </View>
         </View>
       </Modal>

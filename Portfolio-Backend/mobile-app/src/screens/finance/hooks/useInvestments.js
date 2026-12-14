@@ -4,29 +4,19 @@ import apiDefault, { api as apiNamed } from '../../../api/client';
 import { InvestmentDao } from '../../../db/dao/InvestmentDao';
 const api = apiNamed || apiDefault;
 
-const toLocalHolding = (holding) => ({
-  ...holding,
-  symbol: holding.symbol || holding.symbolOrCode,
-  name: holding.name || holding.instrumentName || holding.symbolOrCode,
-  symbolOrCode: holding.symbolOrCode || holding.symbol,
-  instrumentName: holding.instrumentName || holding.name || holding.symbol,
-  assetClass: holding.assetClass || holding.asset_class || 'Equity',
-  averageBuyPrice: Number(holding.averageBuyPrice ?? holding.avgBuyPrice ?? holding.avg_buy_price ?? 0),
-  latestPrice: Number(
-    holding.latestPrice ??
-      holding.lastKnownPrice ??
-      holding.last_known_price ??
-      holding.currentPrice ??
-      holding.current_price ??
-      0
-  ),
-  currentPrice: Number(holding.currentPrice ?? holding.latestPrice ?? holding.lastKnownPrice ?? 0),
-  investedValue: Number(
-    holding.investedValue ??
-      Number(holding.quantity || 0) *
-        Number(holding.averageBuyPrice ?? holding.avgBuyPrice ?? holding.avg_buy_price ?? 0)
-  ),
-});
+const toLocalHolding = (holding) => {
+  const averageBuyPrice = Number(holding.averageBuyPrice ?? holding.avgBuyPrice ?? 0);
+  const latestPrice = Number(holding.latestPrice ?? holding.lastKnownPrice ?? averageBuyPrice);
+  const investedValue = holding.quantity * averageBuyPrice;
+  const currentValue = holding.quantity * latestPrice;
+  const pnl = currentValue - investedValue;
+  return {
+    ...holding, averageBuyPrice, latestPrice, currentPrice: latestPrice, currentValue, investedValue, pnl,
+    pnlPercent: investedValue ? Number((100 * pnl / investedValue).toFixed(2)) : 0,
+    symbolOrCode: holding.symbolOrCode || holding.symbol,
+    instrumentName: holding.instrumentName || holding.name || holding.symbol,
+  };
+};
 
 const toLocalHoldingPayload = (holding) => ({
   ...holding,
@@ -51,37 +41,34 @@ export default function useInvestments() {
   const [selectedAssetClass, setSelectedAssetClass] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const loadData = async () => {
+  const loadData = async (refreshPrices = false) => {
     try {
       // Hydrate from SQLite first so the portfolio is usable immediately and offline.
       const [localSummary, localHoldings] = await Promise.all([
         InvestmentDao.computeSummary(),
         InvestmentDao.getHoldings(),
       ]);
-      if (localHoldings.length > 0) {
-        setHoldings(localHoldings.map(toLocalHolding));
-        setSummary((current) => ({
+      setHoldings(localHoldings.map(toLocalHolding));
+      setSummary((current) => ({
           ...(current || {}),
           totalPortfolioValue: localSummary.currentValuation,
           totalInvested: localSummary.totalInvested,
           totalPnL: localSummary.totalGain,
           totalPnLPercent: localSummary.returnPercentage,
           holdingsCount: localSummary.holdingsCount,
-        }));
-      }
+      }));
       setLoading(false);
 
       // Refresh in the background. A failed request must not replace cached data.
       const [sumRes, holdRes] = await Promise.all([
         api.getInvestmentSummary(),
-        api.getHoldings(),
+        api.getHoldings(refreshPrices === true),
       ]);
       if (Array.isArray(holdRes)) {
         for (const holding of holdRes) {
           await InvestmentDao.saveHolding(toLocalHoldingPayload(holding), true);
         }
-        const updatedHoldings = await InvestmentDao.getHoldings();
-        setHoldings(updatedHoldings.map(toLocalHolding));
+        setHoldings(holdRes.map(toLocalHolding));
       }
       if (sumRes) setSummary(sumRes);
     } catch (err) {
@@ -98,7 +85,7 @@ export default function useInvestments() {
 
   const handleRefreshPrices = async () => {
     setRefreshing(true);
-    await loadData();
+    await loadData(true);
   };
 
   const filteredHoldings = useMemo(() => {
@@ -170,9 +157,8 @@ export default function useInvestments() {
       setLiveQuoteForNew(quote);
       setNewBuyPrice(String(quote.price || inst.basePrice || ''));
     } catch (e) {
-      const fallbackPrice = inst.basePrice || 100;
-      setLiveQuoteForNew({ price: fallbackPrice, instrumentName: inst.instrumentName });
-      setNewBuyPrice(String(fallbackPrice));
+      setLiveQuoteForNew(null);
+      setNewBuyPrice('');
     } finally {
       setLoadingQuote(false);
     }
@@ -499,6 +485,7 @@ export default function useInvestments() {
           onPress: async () => {
             try {
               await api.deleteHolding(holding._id);
+              await InvestmentDao.deleteHolding(holding._id, true);
               loadData();
             } catch (e) {
               Alert.alert('Error', 'Failed to remove holding');
@@ -552,10 +539,9 @@ export default function useInvestments() {
           onPress: async () => {
             setIsDeletingBulk(true);
             try {
-              if (selectedHoldingIds.length === holdings.length) {
-                await api.clearAllInvestments();
-              } else {
-                await Promise.all(selectedHoldingIds.map((id) => api.deleteHolding(id)));
+              for (const id of selectedHoldingIds) {
+                await api.deleteHolding(id);
+                await InvestmentDao.deleteHolding(id, true);
               }
               Alert.alert('Removed', `${selectedHoldingIds.length} asset(s) removed.`);
               setBulkRemoveModalVisible(false);

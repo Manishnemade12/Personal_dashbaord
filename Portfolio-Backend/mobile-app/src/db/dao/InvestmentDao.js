@@ -53,6 +53,8 @@ export const InvestmentDao = {
       [clientId, serverId]
     );
 
+    if (isSyncPull && existing && await SyncOutboxDao.hasPending('investment_holding', existing.client_id)) return existing.client_id;
+    if (isSyncPull && !existing && data.isDeleted) return;
     if (existing) {
       await db.runAsync(
         `UPDATE investment_holdings SET
@@ -128,6 +130,10 @@ export const InvestmentDao = {
       [isSyncPull ? 'SYNCED' : 'PENDING_DELETE', existing.client_id]
     );
 
+    await db.runAsync(
+      'UPDATE investment_transactions SET is_deleted = 1 WHERE holding_client_id = ? OR holding_client_id = ?',
+      [existing.client_id, existing.server_id]
+    );
     if (!isSyncPull) {
       await SyncOutboxDao.enqueueMutation('investment_holding', 'DELETE', existing.client_id, {
         _id: existing.server_id,
@@ -148,6 +154,32 @@ export const InvestmentDao = {
     const price = Number(txData.price ?? txData.pricePerUnit ?? 0);
     const holdingClientId = txData.holdingClientId || txData.holding_client_id || txData.holdingId || null;
     const serverId = txData.server_id || txData.serverId || txData._id || null;
+
+    if (isSyncPull) {
+      // Holdings in the same snapshot already include the effect of every trade.
+      const reference = typeof holdingClientId === 'object' ? holdingClientId?._id ?? null : holdingClientId;
+      const holding = await db.getFirstAsync(
+        'SELECT client_id, symbol FROM investment_holdings WHERE client_id = ? OR server_id = ?',
+        [reference, reference]
+      );
+      const existing = await db.getFirstAsync(
+        'SELECT client_id FROM investment_transactions WHERE client_id = ? OR server_id = ?',
+        [txClientId, serverId]
+      );
+      await db.runAsync(
+        `INSERT INTO investment_transactions (client_id, server_id, holding_client_id, symbol, type,
+          quantity, price, fees, date, is_deleted, sync_status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?)
+         ON CONFLICT(client_id) DO UPDATE SET server_id = excluded.server_id,
+          holding_client_id = excluded.holding_client_id, symbol = excluded.symbol,
+          type = excluded.type, quantity = excluded.quantity, price = excluded.price, fees = excluded.fees,
+          date = excluded.date, is_deleted = excluded.is_deleted, sync_status = 'SYNCED', updated_at = excluded.updated_at`,
+        [existing?.client_id || txClientId, serverId, holding?.client_id || reference,
+          symbol || holding?.symbol || '', type, qty, price, Number(txData.fees || 0),
+          txData.date || now, txData.isDeleted ? 1 : 0, txData.createdAt || now, now]
+      );
+      return existing?.client_id || txClientId;
+    }
 
     if (!symbol || !['BUY', 'SELL'].includes(type) || qty <= 0 || price < 0) {
       throw new Error('Invalid investment transaction payload');

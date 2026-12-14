@@ -8,4 +8,11 @@ if (!config.resolver.assetExts.includes('wasm')) {
   config.resolver.assetExts.push('wasm');
 }
 
+// SQLite web uses SharedArrayBuffer and requires cross-origin isolation.
+config.server.enhanceMiddleware = (middleware) => (req, res, next) => {
+  res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  return middleware(req, res, next);
+};
+
 module.exports = config;
