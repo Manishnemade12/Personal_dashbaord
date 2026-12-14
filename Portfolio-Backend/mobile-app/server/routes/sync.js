@@ -42,12 +42,19 @@ router.post('/push', async (req, res) => {
   }
 
   const results = [];
+  const failedEntities = new Set();
   const serverTimestamp = new Date();
 
   for (const m of mutations) {
     const Model = Object.prototype.hasOwnProperty.call(MODELS, m.entity) ? MODELS[m.entity] : null;
     if (!Model) {
       results.push({ mutationId: m.mutationId, status: 'rejected', error: `Unknown entity: ${m.entity}` });
+      continue;
+    }
+
+    const entityKey = m.entity + ':' + m.clientId;
+    if (failedEntities.has(entityKey)) {
+      results.push({ mutationId: m.mutationId, clientId: m.clientId, status: 'error', error: 'Earlier change for this record failed' });
       continue;
     }
 
@@ -150,6 +157,7 @@ router.post('/push', async (req, res) => {
           { returnDocument: 'after', upsert: false }
         );
 
+        if (!doc) failedEntities.add(entityKey);
         results.push({
           mutationId: m.mutationId,
           clientId: m.clientId,
@@ -181,6 +189,7 @@ router.post('/push', async (req, res) => {
         });
       }
     } catch (err) {
+      failedEntities.add(entityKey);
       console.error(`[Sync Push Error] ${m.entity} ${m.mutationId}:`, err.message);
       results.push({
         mutationId: m.mutationId,
@@ -251,14 +260,14 @@ router.get('/pull', async (req, res) => {
       MODELS.note.find(queryFilter).lean(),
       MODELS.note_category.find(queryFilter).lean(),
       MODELS.study_field.find({ ...queryFilter, userId }).lean(),
-      MODELS.study_subject.find(queryFilter).lean(),
-      MODELS.study_chunk.find(queryFilter).lean(),
-      MODELS.study_quiz_question.find(queryFilter).lean(),
-      MODELS.study_daily_quiz.find(queryFilter).lean(),
-      MODELS.study_daily_quiz_attempt.find(queryFilter).lean(),
-      MODELS.study_daily_quiz_config.find(queryFilter).lean(),
-      MODELS.study_weak_question.find(queryFilter).lean(),
-      MODELS.study_user_streak.find(queryFilter).lean(),
+      MODELS.study_subject.find({ ...queryFilter, userId }).lean(),
+      MODELS.study_chunk.find({ ...queryFilter, userId }).lean(),
+      MODELS.study_quiz_question.find({ ...queryFilter, userId }).lean(),
+      MODELS.study_daily_quiz.find({ ...queryFilter, userId }).lean(),
+      MODELS.study_daily_quiz_attempt.find({ ...queryFilter, userId }).lean(),
+      MODELS.study_daily_quiz_config.find({ ...queryFilter, userId }).lean(),
+      MODELS.study_weak_question.find({ ...queryFilter, userId }).lean(),
+      MODELS.study_user_streak.find({ ...queryFilter, userId }).lean(),
     ]);
 
     res.json({

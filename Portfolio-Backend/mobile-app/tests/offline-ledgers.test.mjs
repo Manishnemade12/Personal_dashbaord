@@ -11,7 +11,7 @@ const hooks = registerHooks({
   resolve(specifier, context, next) {
     if (specifier === '../database') return { shortCircuit: true, url: 'data:text/javascript,export const getDatabase=()=>globalThis.ledgerTestDb' };
     if (specifier.endsWith('/syncEngine')) return { shortCircuit: true, url: 'data:text/javascript,export const syncEngine={scheduleSync(){}}' };
-    if (specifier.startsWith('.') && !specifier.endsWith('.js')) return next(specifier + '.js', context);
+    if (context.parentURL?.includes('/src/db/') && specifier.startsWith('.') && !specifier.endsWith('.js')) return next(specifier + '.js', context);
     return next(specifier, context);
   },
 });
@@ -99,5 +99,33 @@ test('a valid market price of 500 is retained when live quotes are unavailable',
     assert.equal(holding.pnl, 400);
   } finally {
     market.getLiveQuote = original;
+  }
+});
+
+test('a failed create prevents a later delete for the same record in a sync batch', async () => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const Model = require('../server/models/FinanceTransaction');
+  const originalFind = Model.findOne;
+  const originalSave = Model.prototype.save;
+  const originalUpdate = Model.findOneAndUpdate;
+  let deletes = 0;
+  Model.findOne = async () => null;
+  Model.prototype.save = async () => { throw new Error('temporary failure'); };
+  Model.findOneAndUpdate = async () => { deletes++; };
+  try {
+    const router = require('../server/routes/sync');
+    const route = router.stack.find((entry) => entry.route?.path === '/push').route.stack[0].handle;
+    let result;
+    await route({ body: { mutations: [
+      { mutationId: 'one', entity: 'finance_transaction', clientId: 'local-id', action: 'CREATE', payload: {} },
+      { mutationId: 'two', entity: 'finance_transaction', clientId: 'local-id', action: 'DELETE', payload: {} },
+    ] } }, { json: (value) => { result = value; } });
+    assert.deepEqual(result.results.map((item) => item.status), ['error', 'error']);
+    assert.equal(deletes, 0);
+  } finally {
+    Model.findOne = originalFind;
+    Model.prototype.save = originalSave;
+    Model.findOneAndUpdate = originalUpdate;
   }
 });

@@ -92,7 +92,10 @@ class SyncEngine {
    * Execute full bidirectional synchronization: Push Outbox -> Pull Remote Deltas -> Reconcile Alarms
    */
   async syncNow() {
-    if (this.isSyncing) return;
+    if (this.isSyncing) {
+      this.syncRequested = true;
+      return;
+    }
     if (!this.isOnline) {
       this.pendingCount = await SyncOutboxDao.getPendingCount();
       this.notifyListeners();
@@ -121,8 +124,8 @@ class SyncEngine {
               if (res.status === 'applied') {
                 await SyncOutboxDao.markCompleted(res.mutationId);
                 appliedCount++;
-              } else if (res.status === 'error' || res.status === 'rejected') {
-                await SyncOutboxDao.recordFailure(res.mutationId, res.error);
+              } else if (res.status === 'error' || res.status === 'rejected' || res.status === 'not_found') {
+                await SyncOutboxDao.recordFailure(res.mutationId, res.error || res.status);
               }
             }
           }
@@ -238,7 +241,7 @@ class SyncEngine {
           // Reconcile offline alarms with newly pulled events
           reconcileAlarms().catch(() => {});
 
-          if (serverTime) {
+          if (serverTime && this.pendingCount === 0) {
             this.lastSyncedAt = serverTime;
             await AsyncStorage.setItem(LAST_SYNCED_KEY, serverTime);
           }
@@ -253,7 +256,11 @@ class SyncEngine {
       this.pendingCount = await SyncOutboxDao.getPendingCount();
       this.notifyListeners();
       // Drain successful batches without retrying a permanently failing batch in a loop.
-      if (this.isOnline && this.pendingCount > 0 && appliedCount > 0) this.scheduleSync();
+      if (this.isOnline && (this.pendingCount > 0 || this.syncRequested)) {
+        const retryDelay = appliedCount > 0 || this.syncRequested ? 1500 : 30000;
+        this.syncRequested = false;
+        this.scheduleSync(retryDelay);
+      }
     }
   }
 }
