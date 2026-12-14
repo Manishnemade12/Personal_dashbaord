@@ -895,14 +895,13 @@ class MarketDataService {
             const isFresh =
               !forceRefresh &&
               h.latestPrice > 0 &&
-              h.latestPrice !== 500 &&
               h.latestPriceDate &&
               Date.now() - new Date(h.latestPriceDate).getTime() < CACHE_TTL_MS;
 
             let livePrice = h.latestPrice;
             let quote = null;
 
-            if (!isFresh || h.latestPrice === 500) {
+            if (!isFresh) {
               quote = await this.getLiveQuote(h.symbolOrCode, h.assetClass);
               if (quote && quote.price > 0 && quote.isMarketOpen) {
                 livePrice = quote.price;
@@ -912,8 +911,8 @@ class MarketDataService {
                 h.dayChangePercent = quote.changePercent || 0;
                 h.history = quote.history || [];
               } else {
-                // If live quote fails, use real averageBuyPrice or previous valid price (never 500!)
-                livePrice = (h.latestPrice > 0 && h.latestPrice !== 500) ? h.latestPrice : h.averageBuyPrice;
+                // Keep the most recent valid price when a live quote is unavailable.
+                livePrice = (h.latestPrice > 0) ? h.latestPrice : h.averageBuyPrice;
                 h.latestPrice = livePrice;
                 h.dayChange = 0;
                 h.dayChangePercent = 0;
@@ -936,7 +935,7 @@ class MarketDataService {
             h.pnl = Number(pnl.toFixed(2));
             h.pnlPercent = Number(pnlPercent.toFixed(2));
           } catch (err) {
-            const safePrice = (h.latestPrice > 0 && h.latestPrice !== 500) ? h.latestPrice : h.averageBuyPrice;
+            const safePrice = (h.latestPrice > 0) ? h.latestPrice : h.averageBuyPrice;
             const currentVal = h.quantity * safePrice;
             const investedVal = h.quantity * h.averageBuyPrice;
             h.latestPrice = safePrice;

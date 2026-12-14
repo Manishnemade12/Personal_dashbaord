@@ -34,15 +34,22 @@ export default function DashboardScreen({ onNavigate }) {
   const fetchData = async () => {
     try {
       // Show cached finance and wealth values without waiting for the network.
-      const [localFinance, localInvestment] = await Promise.all([
-        FinanceDao.getMonthlySummary(new Date().toISOString().substring(0, 7)),
+      const now = new Date();
+      const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const [localFinance, localInvestment, budget] = await Promise.all([
+        FinanceDao.getMonthlySummary(month),
         InvestmentDao.computeSummary(),
+        FinanceDao.getBudget(month),
       ]);
       setFinanceSummary((current) => ({
         ...(current || {}),
-        monthlyIncome: localFinance.totalIncome,
+        monthlyIncome: localFinance.totalIncome || budget?.monthlyIncome || 0,
         totalSpent: localFinance.totalExpense,
-        remainingBudget: localFinance.netBalance,
+        spendingLimit: budget?.spendingLimit || 0,
+        investmentTarget: budget?.investmentTarget || 0,
+        monthlyInvested: localFinance.monthlyInvested,
+        remainingBudget: Math.max(0, (budget?.spendingLimit || 0) - localFinance.totalExpense),
+        budgetSpentPercent: budget?.spendingLimit ? Math.min(100, Math.round(localFinance.totalExpense * 100 / budget.spendingLimit)) : 0,
       }));
       setInvestmentSummary((current) => ({
         ...(current || {}),
@@ -477,8 +484,8 @@ export default function DashboardScreen({ onNavigate }) {
             <View style={styles.finMeterTop}>
               <Text style={styles.finMeterTitle}>📈 Monthly Investment Target Progress</Text>
               {(() => {
-                const target = financeSummary?.investmentTarget || 35000;
-                const invested = investmentSummary?.monthInvested || 0;
+                const target = financeSummary?.investmentTarget || 0;
+                const invested = financeSummary?.monthlyInvested || 0;
                 const pct = target > 0 ? Math.min(100, Math.round((invested / target) * 100)) : 0;
                 return (
                   <Text style={styles.finMeterValues}>
@@ -489,14 +496,14 @@ export default function DashboardScreen({ onNavigate }) {
             </View>
             <View style={styles.finTrack}>
               {(() => {
-                const target = financeSummary?.investmentTarget || 35000;
-                const invested = investmentSummary?.monthInvested || 0;
+                const target = financeSummary?.investmentTarget || 0;
+                const invested = financeSummary?.monthlyInvested || 0;
                 const pct = target > 0 ? Math.min(100, Math.round((invested / target) * 100)) : 0;
                 return (
                   <View
                     style={[
                       styles.finFill,
-                      { width: `${Math.max(5, pct)}%`, backgroundColor: colors.primary },
+                      { width: `${pct}%`, backgroundColor: colors.primary },
                     ]}
                   />
                 );

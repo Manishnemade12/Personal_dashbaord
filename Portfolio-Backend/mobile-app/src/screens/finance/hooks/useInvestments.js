@@ -157,9 +157,8 @@ export default function useInvestments() {
       setLiveQuoteForNew(quote);
       setNewBuyPrice(String(quote.price || inst.basePrice || ''));
     } catch (e) {
-      const fallbackPrice = inst.basePrice || 100;
-      setLiveQuoteForNew({ price: fallbackPrice, instrumentName: inst.instrumentName });
-      setNewBuyPrice(String(fallbackPrice));
+      setLiveQuoteForNew(null);
+      setNewBuyPrice('');
     } finally {
       setLoadingQuote(false);
     }

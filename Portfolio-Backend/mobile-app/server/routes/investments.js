@@ -13,7 +13,7 @@ router.get('/holdings', async (req, res) => {
   try {
     const userId = req.query.userId || 'admin';
 
-    const rawHoldings = await InvestmentHolding.find({ userId }).sort({ createdAt: -1 });
+    const rawHoldings = await InvestmentHolding.find({ userId, isDeleted: { $ne: true } }).sort({ createdAt: -1 });
     const isRefresh = req.query.refresh === 'true';
     const enriched = await marketDataService.enrichHoldingsWithLiveData(rawHoldings, isRefresh);
 
@@ -58,7 +58,7 @@ router.post('/holdings', async (req, res) => {
     const finalName = instrumentName || quote.instrumentName || symbolOrCode;
 
     // Check if user already holds this instrument
-    let holding = await InvestmentHolding.findOne({ userId, symbolOrCode: symbolOrCode.trim() });
+    let holding = await InvestmentHolding.findOne({ userId, symbolOrCode: symbolOrCode.trim(), isDeleted: { $ne: true } });
 
     if (holding) {
       // Average out buy price
@@ -91,7 +91,7 @@ router.post('/holdings', async (req, res) => {
     // Record buy transaction
     await InvestmentTransaction.create({
       holdingId: holding._id,
-      userId,
+      userId, isDeleted: { $ne: true },
       type: 'BUY',
       units: Number(quantity),
       pricePerUnit: finalBuyPrice,
@@ -132,7 +132,7 @@ router.post('/holdings/bulk', async (req, res) => {
         if (quote && quote.price > 0) livePrice = quote.price;
       } catch (e) {}
 
-      let holding = await InvestmentHolding.findOne({ userId, symbolOrCode });
+      let holding = await InvestmentHolding.findOne({ userId, symbolOrCode, isDeleted: { $ne: true } });
       if (holding) {
         const oldQty = holding.quantity || 0;
         const totalCost = oldQty * holding.averageBuyPrice + quantity * buyPrice;
@@ -446,7 +446,7 @@ router.get('/summary', async (req, res) => {
   try {
     const userId = req.query.userId || 'admin';
 
-    const rawHoldings = await InvestmentHolding.find({ userId });
+    const rawHoldings = await InvestmentHolding.find({ userId, isDeleted: { $ne: true } });
     const isRefresh = req.query.refresh === 'true';
     const enriched = await marketDataService.enrichHoldingsWithLiveData(rawHoldings, isRefresh);
 
@@ -482,7 +482,7 @@ router.get('/summary', async (req, res) => {
     const now = new Date();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
     const monthTransactions = await InvestmentTransaction.find({
-      userId,
+      userId, isDeleted: { $ne: true },
       type: 'BUY',
       date: { $gte: startOfMonth },
     });
@@ -490,7 +490,7 @@ router.get('/summary', async (req, res) => {
     const monthInvested = monthTransactions.reduce((sum, tx) => sum + (tx.totalAmount || 0), 0);
 
     // Recent transactions list
-    const recentTransactions = await InvestmentTransaction.find({ userId })
+    const recentTransactions = await InvestmentTransaction.find({ userId, isDeleted: { $ne: true } })
       .populate('holdingId', 'instrumentName symbolOrCode assetClass')
       .sort({ date: -1 })
       .limit(6);
@@ -530,7 +530,7 @@ router.delete('/clear-all', async (req, res) => {
 router.get('/analytics', async (req, res) => {
   try {
     const userId = req.query.userId || 'admin';
-    const rawHoldings = await InvestmentHolding.find({ userId });
+    const rawHoldings = await InvestmentHolding.find({ userId, isDeleted: { $ne: true } });
     const enriched = await marketDataService.enrichHoldingsWithLiveData(rawHoldings);
 
     // Helper: classify sector/industry accurately
@@ -700,7 +700,7 @@ router.get('/analytics', async (req, res) => {
     // MONTHLY INVESTMENT TRENDS & DEPLOYMENTS
     // ==========================================
     const buyTransactions = await InvestmentTransaction.find({
-      userId,
+      userId, isDeleted: { $ne: true },
       type: 'BUY',
     })
       .populate('holdingId', 'instrumentName symbolOrCode assetClass subCategory')

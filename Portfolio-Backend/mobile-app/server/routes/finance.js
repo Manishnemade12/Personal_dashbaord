@@ -183,7 +183,7 @@ router.get('/summary', async (req, res) => {
       }).sort({ date: -1 }),
       FinanceBudget.findOne({ userId, month }),
       InvestmentTransaction.find({
-        userId,
+        userId, isDeleted: { $ne: true },
         type: 'BUY',
         date: { $gte: start, $lte: end },
       })

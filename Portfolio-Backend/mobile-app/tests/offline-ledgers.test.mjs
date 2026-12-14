@@ -84,3 +84,20 @@ test('portfolio editors preserve all images, metadata and pending offline change
   await PortfolioDao.saveProject(project, true);
   assert.deepEqual(await PortfolioDao.getProjects(), []);
 });
+
+test('a valid market price of 500 is retained when live quotes are unavailable', async () => {
+  const { createRequire } = await import('node:module');
+  const market = createRequire(import.meta.url)('../server/services/marketDataService.js');
+  const original = market.getLiveQuote;
+  market.getLiveQuote = async () => ({ price: 0, isMarketOpen: false });
+  try {
+    const [holding] = await market.enrichHoldingsWithLiveData([
+      { symbolOrCode: 'TEST', quantity: 2, averageBuyPrice: 300, latestPrice: 500 },
+    ], true);
+    assert.equal(holding.latestPrice, 500);
+    assert.equal(holding.currentValue, 1000);
+    assert.equal(holding.pnl, 400);
+  } finally {
+    market.getLiveQuote = original;
+  }
+});
